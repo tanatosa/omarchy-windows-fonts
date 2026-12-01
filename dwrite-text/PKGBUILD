@@ -1,5 +1,5 @@
 # Local package: builds from this repository, no download.
-#   cd packaging/dwrite-text && makepkg -si      # install
+#   cd dwrite-text && makepkg -si                # install
 #   sudo pacman -R dwrite-text                   # uninstall (run `dwrite-text off` first)
 pkgname=dwrite-text
 pkgver=0.1.0

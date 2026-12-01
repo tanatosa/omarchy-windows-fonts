@@ -8,7 +8,7 @@
 # Contributor: Caleb Maclennan <caleb@alerque.com>
 
 # chromium-dwrite: Arch's chromium with Skia glyph images from a DirectWrite-compatible
-# TrueType engine (Windows ClearType look). Generated from Arch's PKGBUILD (PKGBUILD.arch);
+# TrueType engine (Windows ClearType look). Based on Arch's chromium PKGBUILD;
 # all changes are marked "chromium-dwrite".
 #   makepkg -s        # build (several hours); then: sudo pacman -U chromium-dwrite-*.pkg.tar.zst
 #   sudo pacman -S chromium   # go back to the stock browser (replaces this package)
