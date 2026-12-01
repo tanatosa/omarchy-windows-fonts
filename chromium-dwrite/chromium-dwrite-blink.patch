@@ -1,0 +1,27 @@
+diff --git a/third_party/blink/renderer/platform/fonts/font_metrics.cc b/third_party/blink/renderer/platform/fonts/font_metrics.cc
+index dbc0291..af45048 100644
+--- a/third_party/blink/renderer/platform/fonts/font_metrics.cc
++++ b/third_party/blink/renderer/platform/fonts/font_metrics.cc
+@@ -29,6 +29,8 @@
+ 
+ #include "third_party/blink/renderer/platform/fonts/font_metrics.h"
+ 
++#include <stdlib.h>  // chromium-dwrite: getenv
++
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "build/build_config.h"
+@@ -126,7 +128,12 @@ void FontMetrics::AscentDescentWithHacks(
+     // the descent part of the glyph may be truncated when displayed in a
+     // 'overflow: hidden' container.  To avoid that, borrow 1 unit from the
+     // ascent when possible.
+-    if (descent < metrics.fDescent &&
++    // chromium-dwrite: Chrome on Windows does not borrow (CHROMIUM_DWRITE=0 restores it).
++    static const bool dwrite = [] {
++      const char* e = getenv("CHROMIUM_DWRITE");
++      return !(e && e[0] == '0');
++    }();
++    if (!dwrite && descent < metrics.fDescent &&
+         platform_data.GetFontRenderStyle().use_subpixel_positioning &&
+         ascent >= 1) {
+       ++descent;

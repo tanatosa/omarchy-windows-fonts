@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DWrite Text Toggle
+GenericName=Windows-style text rendering
+Comment=Turn DirectWrite (Windows ClearType) text rendering on or off for desktop apps
+Exec=dwrite-text toggle
+Icon=preferences-desktop-font
+Terminal=false
+Categories=Settings;
+Keywords=font;cleartype;windows;directwrite;text;rendering;

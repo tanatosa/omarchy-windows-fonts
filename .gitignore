@@ -1,0 +1,10 @@
+*.o
+*.so
+# makepkg work dirs and outputs
+*/src/
+*/pkg/
+*.pkg.tar.zst
+*.tar.xz
+*.tar.gz
+chromium-dwrite/chromium-*/
+chromium-dwrite/crubit/

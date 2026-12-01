@@ -1,0 +1,48 @@
+diff --git a/ui/gtk/gtk_ui.cc b/ui/gtk/gtk_ui.cc
+--- a/ui/gtk/gtk_ui.cc
++++ b/ui/gtk/gtk_ui.cc
+@@ -9,6 +9,7 @@
+ #include <pango/pango.h>
+ 
+ #include <cmath>
++#include <cstdlib>  // chromium-dwrite: getenv
+ #include <memory>
+ #include <optional>
+ #include <set>
+@@ -185,6 +186,18 @@
+   }
+ }
+ 
++// chromium-dwrite: like Chrome on Windows, the desktop text scale
++// (gtk-xft-dpi, set by `omarchy-display-text-size`) only enlarges UI fonts; it
++// is not folded into the device scale factor, so web content keeps the
++// display's scale. CHROMIUM_DWRITE=0 restores the stock behaviour.
++bool IncludeFontScaleInDeviceScale(const GtkUiPlatform& platform) {
++  static const bool dwrite = [] {
++    const char* e = getenv("CHROMIUM_DWRITE");
++    return !(e && e[0] == '0');
++  }();
++  return !dwrite && platform.IncludeFontScaleInDeviceScale();
++}
++
+ }  // namespace
+ 
+ GtkUi::GtkUi() : window_frame_actions_() {}
+@@ -352,7 +365,7 @@
+     size_pixels = pango_size * kDefaultDPI / 72.0;
+     query.point_size = std::round(pango_size);
+   }
+-  if (!platform_->IncludeFontScaleInDeviceScale()) {
++  if (!IncludeFontScaleInDeviceScale(*platform_)) {  // chromium-dwrite
+     size_pixels *= GetFontScale();
+   }
+ 
+@@ -935,7 +948,7 @@
+   }
+ 
+   const double font_scale =
+-      platform_->IncludeFontScaleInDeviceScale() ? GetFontScale() : 1.0;
++      IncludeFontScaleInDeviceScale(*platform_) ? GetFontScale() : 1.0;  // chromium-dwrite
+ 
+   GdkDisplay* display = gdk_display_get_default();
+   GdkMonitor* primary = nullptr;

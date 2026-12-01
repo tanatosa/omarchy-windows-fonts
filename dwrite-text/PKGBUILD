@@ -1,0 +1,33 @@
+# Local package: builds from this repository, no download.
+#   cd packaging/dwrite-text && makepkg -si      # install
+#   sudo pacman -R dwrite-text                   # uninstall (run `dwrite-text off` first)
+pkgname=dwrite-text
+pkgver=0.1.0
+pkgrel=4
+pkgdesc="DirectWrite (Windows ClearType) glyph rendering for FreeType apps via LD_PRELOAD"
+arch=(x86_64)
+license=(MIT)
+depends=(glibc freetype2 bash systemd)
+makedepends=(gcc make pkgconf)
+optdepends=('libnotify: notifications from the launcher toggle')
+install=dwrite-text.install
+options=(!lto !debug)
+
+_repo="$(realpath "$startdir/..")"
+
+prepare() {
+  rm -rf "$srcdir/dwrite-text" "$srcdir/engine"
+  mkdir -p "$srcdir/dwrite-text" "$srcdir/engine"
+  cp "$_repo"/dwrite-text/{Makefile,shim.c,dwrite-text,dwrite-text.desktop} "$srcdir/dwrite-text/"
+  cp "$_repo"/engine/*.{c,h,inc} "$srcdir/engine/"
+}
+
+build() {
+  make -C "$srcdir/dwrite-text" libdwft.so
+}
+
+package() {
+  install -Dm755 "$srcdir/dwrite-text/libdwft.so" "$pkgdir/usr/lib/dwrite-text/libdwft.so"
+  install -Dm755 "$srcdir/dwrite-text/dwrite-text" "$pkgdir/usr/bin/dwrite-text"
+  install -Dm644 "$srcdir/dwrite-text/dwrite-text.desktop" "$pkgdir/usr/share/applications/dwrite-text.desktop"
+}

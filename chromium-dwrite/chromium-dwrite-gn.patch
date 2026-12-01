@@ -1,0 +1,33 @@
+--- a/skia/BUILD.gn	2026-11-29 19:41:46.905884042 +0200
++++ b/skia/BUILD.gn	2026-11-29 19:41:46.914572146 +0200
+@@ -430,6 +430,7 @@
+     # See SK_TYPEFACE_FACTORY_FREETYPE and SK_TYPEFACE_FACTORY_FONTATIONS
+     if (enable_freetype) {
+       sources += skia_ports_freetype_sources
++      deps += [ ":dwrite_engine" ]
+       sources += skia_ports_fontmgr_custom_sources
+       sources += skia_ports_fontmgr_empty_sources
+       public += skia_ports_fontmgr_empty_public
+@@ -1437,3 +1438,22 @@
+ group("fuzzers") {
+   deps = [ "//skia/tools/fuzzers" ]
+ }
++
++# chromium-dwrite: DirectWrite-compatible TrueType engine (hinting, scan conversion,
++# ClearType filter) used by the patched SkFontHost_FreeType.cpp.
++source_set("dwrite_engine") {
++  sources = [
++    "//third_party/skia/src/ports/dwrite_engine/dwglyph.c",
++    "//third_party/skia/src/ports/dwrite_engine/dwglyph.h",
++    "//third_party/skia/src/ports/dwrite_engine/ttengine.c",
++    "//third_party/skia/src/ports/dwrite_engine/ttinterp.c",
++    "//third_party/skia/src/ports/dwrite_engine/ttscan.c",
++  ]
++  configs -= [ "//build/config/compiler:chromium_code" ]
++  configs += [ "//build/config/compiler:no_chromium_code" ]
++  cflags = [
++    "-fwrapv",
++    "-fno-sanitize=cfi-icall",
++    "-w",
++  ]
++}

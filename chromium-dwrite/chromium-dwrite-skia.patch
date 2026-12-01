@@ -1,0 +1,506 @@
+diff --git i/src/ports/SkFontHost_FreeType.cpp w/src/ports/SkFontHost_FreeType.cpp
+index 1534ed3..fbb8993 100644
+--- i/src/ports/SkFontHost_FreeType.cpp
++++ w/src/ports/SkFontHost_FreeType.cpp
+@@ -44,7 +44,11 @@
+ #include "src/utils/SkCallableTraits.h"
+ #include "src/utils/SkMatrix22.h"
+ 
++#include "src/ports/dwrite_engine/dwglyph.h"
++
+ #include <array>
++#include <cstdlib>
++#include <unordered_map>
+ #include <memory>
+ #include <optional>
+ #include <tuple>
+@@ -514,6 +518,12 @@ private:
+     bool      fDoLinearMetrics;
+     bool      fLCDIsVert;
+ 
++    // chromium-dwrite: glyph images from the DirectWrite-compatible engine
++    // (src/ports/dwrite_engine) instead of FreeType, for plain TrueType glyphs.
++    dwg_font* fDW = nullptr;
++    SkMaskGamma::PreBlend fDWPreBlend;
++    bool dwRender(const SkGlyph& glyph, dwg_image* img) const;
++
+     FT_Error setupSize();
+     // Caller must lock f_t_mutex() before calling this function.
+     static bool getBoundsOfCurrentOutlineGlyph(FT_GlyphSlot glyph, SkRect* bounds);
+@@ -928,6 +938,38 @@ static FT_Int chooseBitmapStrike(FT_Face face, FT_F26Dot6 scaleY) {
+     return chosenStrikeIndex;
+ }
+ 
++namespace {
++// chromium-dwrite: one engine font per typeface (font data copied once, kept for the process).
++struct DWFontEntry { sk_sp<SkData> data; dwg_font* font; };
++SkMutex& dw_mutex() { static SkMutex& m = *(new SkMutex); return m; }
++bool dw_enabled() {
++    static const bool on = [] { const char* e = getenv("CHROMIUM_DWRITE"); return !(e && e[0] == '0'); }();
++    return on;
++}
++dwg_font* dw_font_for(const SkTypeface_FreeType& tf, int faceIndex) {
++    static auto* cache = new std::unordered_map<uint64_t, DWFontEntry>;
++    SkAutoMutexExclusive l(dw_mutex());
++    uint64_t key = (uint64_t)tf.uniqueID() << 16 | (uint32_t)(faceIndex & 0xffff);
++    auto it = cache->find(key);
++    if (it != cache->end()) return it->second.font;
++    DWFontEntry e{nullptr, nullptr};
++    int ttc = 0;
++    std::unique_ptr<SkStreamAsset> s = tf.openStream(&ttc);
++    if (s && ttc == faceIndex && s->getLength() >= 12) {
++        e.data = SkData::MakeFromStream(s.get(), s->getLength());
++        if (e.data) e.font = dwg_font_open(e.data->bytes(), e.data->size(), faceIndex);
++    }
++    cache->emplace(key, e);
++    return e.font;
++}
++// Chrome on Windows: sRGB luminance, contrast 1.0 (fitted to Windows screenshots).
++const SkMaskGamma& dw_mask_gamma() {
++    static const SkMaskGamma* g = new SkMaskGamma(1.0f, 0.0f);
++    return *g;
++}
++bool dw_near(SkScalar a, SkScalar b) { return SkScalarAbs(a - b) <= 1.0f / 4096; }
++}  // namespace
++
+ SkScalerContext_FreeType::SkScalerContext_FreeType(const SkTypeface_FreeType& realTypeface,
+                                                    const SkScalerContextEffects& effects,
+                                                    const SkDescriptor* desc,
+@@ -1112,6 +1154,49 @@ SkScalerContext_FreeType::SkScalerContext_FreeType(const SkTypeface_FreeType& re
+     fFace = fFaceRec->fFace.get();
+     fDoLinearMetrics = linearMetrics;
+     fUtils.init(fRec.fForegroundColor, (SkScalerContext::Flags)fRec.fFlags);
++
++    if (dw_enabled() && FT_IS_SFNT(fFace) && FT_IS_SCALABLE(fFace) && !FT_HAS_MULTIPLE_MASTERS(fFace) &&
++        fStrikeIndex == -1 && !fLCDIsVert && !this->isVertical() &&
++        !(fRec.fFlags & SkScalerContext::kEmbolden_Flag) && fRec.fFrameWidth < 0 &&
++        (fRec.fMaskFormat == SkMask::kLCD16_Format || fRec.fMaskFormat == SkMask::kA8_Format) &&
++        dw_near(fMatrix22Scalar.getScaleX(), 1) && dw_near(fMatrix22Scalar.getScaleY(), 1) &&
++        dw_near(fMatrix22Scalar.getSkewX(), 0) && dw_near(fMatrix22Scalar.getSkewY(), 0) &&
++        dw_near(fScale.fX, fScale.fY) && fScale.fY >= 1 && fScale.fY <= 512) {
++        fDW = dw_font_for(realTypeface, (int)(fFace->face_index & 0xffff));
++        if (fDW) {
++            fDWPreBlend = dw_mask_gamma().preBlend(fRec.getLuminanceColor());
++        }
++    }
++}
++
++bool SkScalerContext_FreeType::dwRender(const SkGlyph& glyph, dwg_image* img) const {
++    if (!fDW) {
++        return false;
++    }
++    SkMask::Format f = glyph.maskFormat();
++    int mode;
++    if (f == SkMask::kLCD16_Format) {
++        mode = (fRec.fFlags & SkScalerContext::kLCD_BGROrder_Flag) ? DWG_LCD_BGR : DWG_LCD_RGB;
++    } else if (f == SkMask::kA8_Format) {
++        mode = (fRec.fFlags & SkScalerContext::kGenA8FromLCD_Flag) ? DWG_GRAY_FROM_LCD : DWG_GRAY;
++    } else {
++        return false;
++    }
++    double fx = 0, fy = 0;
++    if (this->isSubpixel()) {
++        fx = SkFixedToScalar(glyph.getSubXFixed());
++        fy = SkFixedToScalar(glyph.getSubYFixed());
++    }
++    // glyph y is down, the engine's is up: a y offset of +d moves the outline down
++    double ify = -fy;
++    double fyi = ify - floor(ify);
++    if (dwg_render(fDW, fScale.fY, glyph.getGlyphID(), fx, fyi, mode, img)) {
++        return false;
++    }
++    if (img->buf) {
++        img->top += (int)floor(ify);   // rows above baseline after the whole-pixel part
++    }
++    return true;
+ }
+ 
+ SkScalerContext_FreeType::~SkScalerContext_FreeType() {
+@@ -1314,7 +1399,12 @@ SkScalerContext::GlyphMetrics SkScalerContext_FreeType::generateMetrics(const Sk
+     if (!haveLayers) {
+         emboldenIfNeeded(fFace, fFace->glyph, glyph.getGlyphID());
+ 
+-        if (fFace->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
++        dwg_image dwImg;
++        if (fFace->glyph->format == FT_GLYPH_FORMAT_OUTLINE && this->dwRender(glyph, &dwImg)) {
++            mx.bounds = dwImg.buf ? SkRect::MakeXYWH(dwImg.left, -dwImg.top, dwImg.width, dwImg.rows)
++                                  : SkRect::MakeEmpty();
++            dwg_image_free(&dwImg);
++        } else if (fFace->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
+             getBoundsOfCurrentOutlineGlyph(fFace->glyph, &mx.bounds);
+             updateGlyphBoundsIfSubpixel(glyph, &mx.bounds, this->isSubpixel());
+             updateGlyphBoundsIfLCD(&mx);
+@@ -1445,6 +1535,42 @@ void SkScalerContext_FreeType::generateImage(const SkGlyph& glyph, void* imageBu
+         return;
+     }
+ 
++    if (fDW && glyph.extraBits() == 0) {
++        dwg_image img;
++        if (this->dwRender(glyph, &img)) {
++            sk_bzero(imageBuffer, glyph.imageSize());
++            const bool lcd = glyph.maskFormat() == SkMask::kLCD16_Format;
++            const bool pre = fDWPreBlend.isApplicable();
++            const size_t rb = glyph.rowBytes();
++            for (int y = 0; img.buf && y < img.rows; y++) {
++                int gy = -img.top + y - glyph.top();
++                if (gy < 0 || gy >= glyph.height()) {
++                    continue;
++                }
++                for (int x = 0; x < img.width; x++) {
++                    int gx = img.left + x - glyph.left();
++                    if (gx < 0 || gx >= glyph.width()) {
++                        continue;
++                    }
++                    const uint8_t* p = img.buf + ((size_t)y * img.width + x) * img.channels;
++                    if (lcd) {
++                        uint8_t r = p[0], g = p[1], b = p[2];
++                        if (pre) {
++                            r = fDWPreBlend.fR[r]; g = fDWPreBlend.fG[g]; b = fDWPreBlend.fB[b];
++                        }
++                        uint16_t* row = (uint16_t*)((char*)imageBuffer + gy * rb);
++                        row[gx] = SkPack888ToRGB16(r, g, b);
++                    } else {
++                        uint8_t a = pre ? fDWPreBlend.fG[p[0]] : p[0];
++                        ((uint8_t*)imageBuffer + gy * rb)[gx] = a;
++                    }
++                }
++            }
++            dwg_image_free(&img);
++            return;
++        }
++    }
++
+     if (FT_Load_Glyph(fFace, glyph.getGlyphID(), fLoadGlyphFlags)) {
+         sk_bzero(imageBuffer, glyph.imageSize());
+         return;
+diff --git i/src/ports/SkTypeface_fontations.cpp w/src/ports/SkTypeface_fontations.cpp
+index e0a0489..2b47a06 100644
+--- i/src/ports/SkTypeface_fontations.cpp
++++ w/src/ports/SkTypeface_fontations.cpp
+@@ -4,6 +4,15 @@
+  * Use of this source code is governed by a BSD-style license that can be
+  * found in the LICENSE file.
+  */
++#include "src/ports/dwrite_engine/dwglyph.h"
++#include "src/core/SkColorData.h"
++#include "src/core/SkMaskGamma.h"
++#include "src/utils/SkFloatUtils.h"
++#include "include/core/SkPathBuilder.h"
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++#include <unordered_map>
+ #include "include/ports/SkTypeface_fontations.h"
+ 
+ #include "include/codec/SkCodec.h"
+@@ -307,14 +316,24 @@ void SkTypeface_Fontations::getGlyphToUnicodeMap(SkSpan<SkUnichar> codepointForG
+     fontations_ffi::fill_glyph_to_unicode_map(*fBridgeFontRef, codepointForGlyphSlice);
+ }
+ 
++namespace { bool dw_enabled(); }  // chromium-dwrite
++
+ void SkTypeface_Fontations::onFilterRec(SkScalerContextRec* rec) const {
++    // chromium-dwrite: DWriteFontTypeface draws fake bold with Skia's path rasteriser
++    // and its DirectWrite preblend (sRGB luminance, contrast 1), not Linux's gamma.
++    if (dw_enabled() && (rec->fFlags & SkScalerContext::kEmbolden_Flag)) {
++        rec->setContrast(1.0f);
++        rec->setDeviceGamma(0.0f);
++    }
+     rec->useStrokeForFakeBold();
+ 
+     // See https://issues.skia.org/issues/396360753
+     // We would like Fontations anti-aliasing on a surface with unknown pixel geometry to
+     // look like the FreeType backend in order to avoid perceived regressions
+     // in sharpness, so we ignore SkScalerContext::kGenA8FromLCD_Flag in fRec.fFlags.
+-    rec->fFlags &= ~SkScalerContext::kGenA8FromLCD_Flag;
++    // chromium-dwrite: keep it, as DWriteFontTypeface does: Chrome on Windows draws such
++    // text from the ClearType texture averaged to gray (SkScalerContext_DW::RGBToA8).
++    if (!dw_enabled()) rec->fFlags &= ~SkScalerContext::kGenA8FromLCD_Flag;
+ 
+     // Opportunistic hinting downgrades copied from SkFontHost_FreeType.cpp
+     SkFontHinting h = rec->getHinting();
+@@ -355,6 +374,125 @@ SkTypeface::LocalizedStrings* SkTypeface_Fontations::onCreateFamilyNameIterator(
+     return new SkrifaLocalizedStrings(fontations_ffi::get_localized_strings(*fBridgeFontRef));
+ }
+ 
++namespace {
++// chromium-dwrite: glyph images from the DirectWrite-compatible engine
++// (src/ports/dwrite_engine) for plain TrueType glyphs. One engine font per typeface;
++// it borrows the typeface's SkData, which the cache keeps alive.
++struct DWFontEntry { sk_sp<const SkData> data; dwg_font* font; };
++SkMutex& dw_mutex() { static SkMutex& m = *(new SkMutex); return m; }
++bool dw_enabled() {
++    static const bool on = [] { const char* e = getenv("CHROMIUM_DWRITE"); return !(e && e[0] == '0'); }();
++    return on;
++}
++dwg_font* dw_font_for(const SkTypeface& tf) {
++    static auto* cache = new std::unordered_map<uint32_t, DWFontEntry>;
++    SkAutoMutexExclusive l(dw_mutex());
++    auto it = cache->find(tf.uniqueID());
++    if (it != cache->end()) return it->second.font;
++    DWFontEntry e{nullptr, nullptr};
++    int ttc = 0;
++    std::unique_ptr<SkStreamAsset> s = tf.openStream(&ttc);
++    if (s) {
++        e.data = s->getData();
++        if (!e.data && s->getLength() >= 12) e.data = SkData::MakeFromStream(s.get(), s->getLength());
++        if (e.data && e.data->size() >= 12) e.font = dwg_font_open(e.data->bytes(), e.data->size(), ttc);
++    }
++    cache->emplace(tf.uniqueID(), e);
++    return e.font;
++}
++// Chrome on Windows: sRGB luminance, contrast 1.0 (fitted to Windows screenshots).
++const SkMaskGamma& dw_mask_gamma() {
++    static const SkMaskGamma* g = new SkMaskGamma(1.0f, 0.0f);
++    return *g;
++}
++bool dw_near(SkScalar a, SkScalar b) { return SkScalarAbs(a - b) <= 1.0f / 4096; }
++
++// The outline SkScalerContext_DW::generatePath gets: IDWriteFontFace::GetGlyphRunOutline
++// scales design units by emSize / unitsPerEm in float and emits every quadratic as a
++// float32 cubic (weights 2/3 = 0x3f2aaaaa, 1/3 = 0x3eaaaaab); SkDWriteGeometrySink turns
++// it back into a quad when check_quadratic passes and drops zero-length segments.
++// src is the unhinted outline in design units, y down. Steps are kept in separate
++// statements so the float rounding matches (no contraction).
++bool dw_almost_equal(float a, float b) {
++    return SkFloatingPoint<float, 10>(a).AlmostEquals(SkFloatingPoint<float, 10>(b));
++}
++bool dw_mid(float p0, float p1, float p2, float p3, float* mid) {
++    float d10 = p1 - p0;
++    float d23 = p2 - p3;
++    float a = d10 * 3;
++    a = a / 2;
++    float m = p0 + a;
++    float b = d23 * 3;
++    b = b / 2;
++    float n = b + p3;
++    *mid = m;
++    return dw_almost_equal(m, n);
++}
++SkPath dw_outline(const SkPath& src, float emSize, float upem) {
++    float k1, k2;
++    const uint32_t k1bits = 0x3eaaaaab, k2bits = 0x3f2aaaaa;
++    memcpy(&k1, &k1bits, 4);
++    memcpy(&k2, &k2bits, 4);
++    const float k = emSize / upem;
++    auto S = [k](SkPoint p) { float x = p.fX * k; float y = p.fY * k; return SkPoint{x, y}; };
++    auto lerp = [k1, k2](float q, float e) { float a = q * k2; float b = e * k1; return a + b; };
++    SkPathBuilder b(SkPathFillType::kWinding);
++    SkPoint cur{0, 0};
++    bool started = false;
++    auto goingTo = [&](SkPoint p) {
++        if (!started) { started = true; b.moveTo(cur); }
++        cur = p;
++    };
++    SkPath::RawIter it(src);
++    SkPoint pts[4];
++    SkPath::Verb v;
++    while ((v = it.next(pts)) != SkPath::kDone_Verb) {
++        switch (v) {
++            case SkPath::kMove_Verb:
++                if (started) b.close();
++                started = false;
++                cur = S(pts[0]);
++                break;
++            case SkPath::kLine_Verb: {
++                SkPoint p = S(pts[1]);
++                if (p != cur) { goingTo(p); b.lineTo(p); }
++                break;
++            }
++            case SkPath::kQuad_Verb:
++            case SkPath::kCubic_Verb: {
++                SkPoint p0 = cur, c1, c2, p3;
++                if (v == SkPath::kQuad_Verb) {
++                    SkPoint q = S(pts[1]);
++                    p3 = S(pts[2]);
++                    c1 = {lerp(q.fX, p0.fX), lerp(q.fY, p0.fY)};
++                    c2 = {lerp(q.fX, p3.fX), lerp(q.fY, p3.fY)};
++                } else {
++                    c1 = S(pts[1]); c2 = S(pts[2]); p3 = S(pts[3]);
++                }
++                if (c1 == cur && c2 == cur && p3 == cur) break;
++                goingTo(p3);
++                SkPoint m;
++                if (dw_mid(p0.fX, c1.fX, c2.fX, p3.fX, &m.fX) &&
++                    dw_mid(p0.fY, c1.fY, c2.fY, p3.fY, &m.fY)) {
++                    b.quadTo(m, p3);
++                } else {
++                    b.cubicTo(c1, c2, p3);
++                }
++                break;
++            }
++            case SkPath::kClose_Verb:
++                if (started) b.close();
++                started = false;
++                break;
++            default:
++                break;
++        }
++    }
++    if (started) b.close();
++    return b.detach();
++}
++}  // namespace
++
+ class SkFontationsScalerContext : public SkScalerContext {
+ public:
+     SkFontationsScalerContext(const SkTypeface_Fontations& realTypeface,
+@@ -374,6 +512,25 @@ public:
+         fRec.computeMatrices(
+                 SkScalerContextRec::PreMatrixScale::kVertical, &fScale, &fRemainingMatrix);
+ 
++        if (dw_enabled() && !(fRec.fFlags & SkScalerContext::kEmbolden_Flag) &&
++            fRec.fFrameWidth < 0 && !(fRec.fFlags & SkScalerContext::kLCD_Vertical_Flag) &&
++            (fRec.fMaskFormat == SkMask::kLCD16_Format || fRec.fMaskFormat == SkMask::kA8_Format) &&
++            dw_near(fRemainingMatrix.getScaleX(), 1) && dw_near(fRemainingMatrix.getScaleY(), 1) &&
++            dw_near(fRemainingMatrix.getSkewX(), 0) && dw_near(fRemainingMatrix.getSkewY(), 0) &&
++            dw_near(fRemainingMatrix.getTranslateX(), 0) && dw_near(fRemainingMatrix.getTranslateY(), 0) &&
++            fScale.y() >= 1 && fScale.y() <= 512) {
++            fDW = dw_font_for(realTypeface);
++            if (fDW) {
++                fDWPreBlend = dw_mask_gamma().preBlend(fRec.getLuminanceColor());
++            }
++        }
++        // Fake bold (stroke-and-fill, see onFilterRec) is drawn from DirectWrite's
++        // unhinted outline, as DWriteFontTypeface does.
++        fDWOutline = dw_enabled() && fRec.fFrameWidth >= 0 &&
++                     (fRec.fFlags & SkScalerContext::kFrameAndFill_Flag) &&
++                     !(fRec.fFlags & SkScalerContext::kLCD_Vertical_Flag) &&
++                     fontations_ffi::units_per_em_or_zero(fBridgeFontRef) != 0;
++
+         fDoLinearMetrics = this->isLinearMetrics();
+ 
+         // See below for the exception for SkFontHinting::kSlight.
+@@ -533,8 +690,71 @@ protected:
+         static const constexpr value_type COLRv0 = 2;
+         static const constexpr value_type COLRv1 = 3;
+         static const constexpr value_type BITMAP = 4;
++        static const constexpr value_type DWRITE = 5;  // chromium-dwrite engine image
+     };
+ 
++    bool dwRender(const SkGlyph& glyph, dwg_image* img) const {
++        if (!fDW) {
++            return false;
++        }
++        SkMask::Format f = glyph.maskFormat();
++        int mode;
++        if (f == SkMask::kLCD16_Format) {
++            mode = (fRec.fFlags & SkScalerContext::kLCD_BGROrder_Flag) ? DWG_LCD_BGR : DWG_LCD_RGB;
++        } else if (f == SkMask::kA8_Format) {
++            mode = (fRec.fFlags & SkScalerContext::kGenA8FromLCD_Flag) ? DWG_GRAY_FROM_LCD : DWG_GRAY;
++        } else {
++            return false;
++        }
++        double fx = 0, fy = 0;
++        if (this->isSubpixel()) {
++            fx = SkFixedToScalar(glyph.getSubXFixed());
++            fy = SkFixedToScalar(glyph.getSubYFixed());
++        }
++        double up = -fy;  // Skia y is down, the engine's is up
++        if (dwg_render(fDW, fScale.y(), glyph.getGlyphID(), fx, up - std::floor(up), mode, img)) {
++            return false;
++        }
++        if (img->buf) {
++            img->top += (int)std::floor(up);
++        }
++        return true;
++    }
++
++    void dwFill(const SkGlyph& glyph, void* imageBuffer) const {
++        sk_bzero(imageBuffer, glyph.imageSize());
++        dwg_image img;
++        if (!this->dwRender(glyph, &img)) {
++            return;
++        }
++        const bool lcd = glyph.maskFormat() == SkMask::kLCD16_Format;
++        const bool pre = fDWPreBlend.isApplicable();
++        const size_t rb = glyph.rowBytes();
++        for (int y = 0; img.buf && y < img.rows; y++) {
++            int gy = -img.top + y - glyph.top();
++            if (gy < 0 || gy >= glyph.height()) {
++                continue;
++            }
++            for (int x = 0; x < img.width; x++) {
++                int gx = img.left + x - glyph.left();
++                if (gx < 0 || gx >= glyph.width()) {
++                    continue;
++                }
++                const uint8_t* p = img.buf + ((size_t)y * img.width + x) * img.channels;
++                if (lcd) {
++                    uint8_t r = p[0], g = p[1], b = p[2];
++                    if (pre) {
++                        r = fDWPreBlend.fR[r]; g = fDWPreBlend.fG[g]; b = fDWPreBlend.fB[b];
++                    }
++                    ((uint16_t*)((char*)imageBuffer + gy * rb))[gx] = SkPack888ToRGB16(r, g, b);
++                } else {
++                    ((uint8_t*)imageBuffer + gy * rb)[gx] = pre ? fDWPreBlend.fG[p[0]] : p[0];
++                }
++            }
++        }
++        dwg_image_free(&img);
++    }
++
+     GlyphMetrics generateMetrics(const SkGlyph& glyph, SkArenaAlloc*) override {
+         GlyphMetrics mx(glyph.maskFormat());
+ 
+@@ -724,8 +944,16 @@ protected:
+                 mx.advance = matrix.mapVector(bitmapMetrics.advance, 0);
+             }
+         } else {
+-            mx.extraBits = ScalerContextBits::PATH;
+-            mx.computeFromPath = true;
++            dwg_image dwImg;
++            if (this->dwRender(glyph, &dwImg)) {
++                mx.extraBits = ScalerContextBits::DWRITE;
++                mx.bounds = dwImg.buf ? SkRect::MakeXYWH(dwImg.left, -dwImg.top, dwImg.width, dwImg.rows)
++                                      : SkRect::MakeEmpty();
++                dwg_image_free(&dwImg);
++            } else {
++                mx.extraBits = ScalerContextBits::PATH;
++                mx.computeFromPath = true;
++            }
+         }
+         return mx;
+     }
+@@ -834,6 +1062,8 @@ protected:
+             drawCOLRGlyph(glyph, fRec.fForegroundColor, &canvas);
+         } else if (format == ScalerContextBits::BITMAP) {
+             generateBitmapImage(glyph, imageBuffer);
++        } else if (format == ScalerContextBits::DWRITE) {
++            this->dwFill(glyph, imageBuffer);
+         } else {
+             SK_ABORT("Bad format");
+         }
+@@ -841,6 +1071,22 @@ protected:
+ 
+     std::optional<GeneratedPath> generatePathImpl(SkGlyphID glyphId,
+                           fontations_ffi::BridgeScalerMetrics& scalerMetrics) {
++        if (fDWOutline) {
++            // chromium-dwrite: the hinted call still supplies scalerMetrics (advances
++            // stay as they were); the image comes from DirectWrite's outline.
++            generatePathForGlyphId(glyphId, fScale.y(), *fHintingInstance, scalerMetrics);
++            const uint16_t upem = fontations_ffi::units_per_em_or_zero(fBridgeFontRef);
++            fontations_ffi::BridgeScalerMetrics unused;
++            if (auto design = generatePathForGlyphId(glyphId, upem,
++                                                     *fontations_ffi::no_hinting_instance(),
++                                                     unused)) {
++                SkPath path = dw_outline(*design, fScale.y(), upem);
++                if (auto newpath = path.tryMakeTransform(fRemainingMatrix)) {
++                    return {{*newpath, !fRemainingMatrix.isIdentity()}};
++                }
++            }
++            return {};
++        }
+         if (auto path = generatePathForGlyphId(glyphId, fScale.y(),
+                                                *fHintingInstance, scalerMetrics)) {
+             if (auto newpath = path->tryMakeTransform(fRemainingMatrix)) {
+@@ -986,6 +1232,9 @@ private:
+     const SkSpan<const SkColor> fPalette;
+     rust::Box<fontations_ffi::BridgeHintingInstance> fHintingInstance;
+     bool fDoLinearMetrics = false;
++    dwg_font* fDW = nullptr;
++    SkMaskGamma::PreBlend fDWPreBlend;
++    bool fDWOutline = false;
+     // Keeping the path extraction target buffers around significantly avoids
+     // allocation churn.
+     SkMutex fPathMutex;

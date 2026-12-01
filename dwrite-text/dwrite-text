@@ -1,0 +1,111 @@
+#!/bin/bash
+# dwrite-text: Windows (DirectWrite ClearType) text rendering for desktop apps.
+#
+#   dwrite-text on        enable: apps launched from now on, and every app after re-login
+#   dwrite-text off       disable (running apps keep it until restarted)
+#   dwrite-text toggle    on <-> off
+#   dwrite-text status    show state
+#   dwrite-text run CMD   run one program with it, without enabling it
+#
+# How it works: /usr/lib/dwrite-text/libdwft.so is preloaded (LD_PRELOAD) and replaces
+# FreeType's glyph rasteriser for TrueType fonts with a port of DirectWrite's. Enabling
+# writes ~/.config/uwsm/env.d/50-dwrite-text (read by uwsm at login) and sets the same
+# variable in the systemd user environment, which Omarchy's app launcher uses.
+# Chromium/Chrome bundle their own FreeType and are not affected (see chromium-dwrite).
+set -euo pipefail
+
+LIB=${DWRITE_TEXT_LIB:-/usr/lib/dwrite-text/libdwft.so}
+ENVDIR="${XDG_CONFIG_HOME:-$HOME/.config}/uwsm/env.d"
+ENVFILE="$ENVDIR/50-dwrite-text"
+
+notify() {
+  echo "$1"
+  if [ ! -t 1 ] && command -v notify-send >/dev/null; then
+    notify-send -a "DWrite text" "DWrite text" "$1" || true
+  fi
+}
+
+# LD_PRELOAD value from the systemd user manager, or empty
+sd_preload() {
+  systemctl --user show-environment 2>/dev/null | sed -n 's/^LD_PRELOAD=//p' | head -1
+}
+
+without_lib() { # strip our lib from a :/space separated preload list
+  local out="" p
+  for p in $(printf '%s' "$1" | tr ': ' '\n\n'); do
+    [ -n "$p" ] && [ "$p" != "$LIB" ] && out="${out:+$out:}$p"
+  done
+  printf '%s' "$out"
+}
+
+sd_set() { # apply to the systemd user environment (apps launched via uwsm-app)
+  local cur new
+  cur=$(without_lib "$(sd_preload)")
+  if [ "$1" = on ]; then new="$LIB${cur:+:$cur}"; else new="$cur"; fi
+  if [ -n "$new" ]; then
+    systemctl --user set-environment "LD_PRELOAD=$new" 2>/dev/null || true
+  else
+    systemctl --user unset-environment LD_PRELOAD 2>/dev/null || true
+  fi
+  if command -v dbus-update-activation-environment >/dev/null; then
+    LD_PRELOAD="$new" dbus-update-activation-environment LD_PRELOAD 2>/dev/null || true
+  fi
+}
+
+is_on() { [ -f "$ENVFILE" ]; }
+
+cmd_on() {
+  [ -r "$LIB" ] || { echo "dwrite-text: $LIB not found (is the package installed?)" >&2; exit 1; }
+  mkdir -p "$ENVDIR"
+  cat > "$ENVFILE" <<EOF
+# DWrite-style text rendering, managed by \`dwrite-text\` (remove with \`dwrite-text off\`).
+if [ -r $LIB ]; then
+  case ":\${LD_PRELOAD:-}:" in
+    *:$LIB:*) ;;
+    *) export LD_PRELOAD="$LIB\${LD_PRELOAD:+:\$LD_PRELOAD}" ;;
+  esac
+fi
+EOF
+  sd_set on
+  notify "On. Newly launched apps use DWrite text; log out and back in for everything."
+}
+
+cmd_off() {
+  rm -f "$ENVFILE"
+  sd_set off
+  notify "Off. Restart apps (or log out and back in) to return to FreeType text."
+}
+
+cmd_status() {
+  echo "library:   $LIB $( [ -r "$LIB" ] && echo '(installed)' || echo '(MISSING)')"
+  if is_on; then echo "login:     on ($ENVFILE)"; else echo "login:     off"; fi
+  case ":$(sd_preload):" in
+    *:"$LIB":*) echo "launcher:  on (systemd user environment)" ;;
+    *) echo "launcher:  off" ;;
+  esac
+  case ":${LD_PRELOAD:-}:" in
+    *:"$LIB":*) echo "this shell: on" ;;
+    *) echo "this shell: off" ;;
+  esac
+  local rgba
+  rgba=$(fc-match -v sans-serif 2>/dev/null | sed -n 's/^[[:space:]]*rgba: \([0-9]*\).*/\1/p' | head -1)
+  case "$rgba" in
+    1) echo "fontconfig: subpixel RGB (ClearType colours in GTK3/Qt apps)" ;;
+    *) echo "fontconfig: rgba=${rgba:-unset} (grayscale; set rgba=rgb in fonts.conf for ClearType colours)" ;;
+  esac
+  echo "note: GTK4 apps and most terminals draw grayscale text on Wayland; Chromium needs chromium-dwrite"
+}
+
+case "${1:-status}" in
+  on|enable) cmd_on ;;
+  off|disable) cmd_off ;;
+  toggle) if is_on; then cmd_off; else cmd_on; fi ;;
+  status) cmd_status ;;
+  run)
+    shift
+    [ $# -gt 0 ] || { echo "usage: dwrite-text run COMMAND [ARGS...]" >&2; exit 2; }
+    export LD_PRELOAD="$LIB${LD_PRELOAD:+:$LD_PRELOAD}"
+    exec "$@" ;;
+  -h|--help|help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "usage: dwrite-text on|off|toggle|status|run CMD" >&2; exit 2 ;;
+esac

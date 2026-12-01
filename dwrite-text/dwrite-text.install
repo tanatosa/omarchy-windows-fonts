@@ -1,0 +1,12 @@
+post_install() {
+  echo ">> Turn it on with:  dwrite-text on   (or 'DWrite Text Toggle' in the app launcher)"
+  echo ">> Check with:       dwrite-text status"
+}
+post_upgrade() {
+  echo ">> dwrite-text updated: restart apps (or log out and back in) to load the new version"
+}
+pre_remove() {
+  echo ">> If dwrite-text is on, it stays inert after removal (the login file checks for the"
+  echo ">> library). To clean up fully, run 'dwrite-text off' before removing, or delete"
+  echo ">> ~/.config/uwsm/env.d/50-dwrite-text afterwards and log out and back in."
+}
