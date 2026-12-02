@@ -8,3 +8,4 @@
 *.tar.gz
 chromium-dwrite/chromium-*/
 chromium-dwrite/crubit/
+google-chrome-dwrite/chrome-dwrite-locate

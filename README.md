@@ -8,10 +8,11 @@ replaces FreeType's glyph rendering, for desktop apps and for Chromium.
 |---|---|---|
 | `dwrite-text` | GTK3/GTK4/Pango, Qt (incl. the Omarchy bar), foot/fcft, anything that uses the system FreeType | Glyphs are hinted and filtered like DirectWrite. Layout, positions and blending stay the toolkit's own, so the result looks Windows-like but is not pixel-exact. |
 | `chromium-dwrite` | Chromium (web pages and browser UI) | Glyph images come from the engine inside Skia, with Chrome-on-Windows gamma: text matches Chrome on Windows pixel for pixel. |
+| `google-chrome-dwrite` | Google Chrome (the official binary) | The same changes as `chromium-dwrite`, patched into Google's binary in memory at startup. Re-applied automatically after every Chrome update. |
 
-Google Chrome and stock Chromium can't be changed from outside: they render text
-with Skia's Fontations backend compiled into the binary, so the desktop shim never
-reaches them. Use `chromium-dwrite` instead.
+Chrome and Chromium render text with Skia's Fontations backend, which is compiled
+into the binary, so the desktop shim never reaches them. Use `chromium-dwrite`
+(build Chromium yourself) or `google-chrome-dwrite` (patch Google Chrome).
 
 You need the Windows fonts themselves (Segoe UI, Arial, ...) installed for the
 Windows look; the engine renders whatever TrueType fonts your apps request.
@@ -78,6 +79,53 @@ Google services) are off. To enable them, get your own key
 
 The PKGBUILD is Arch's `chromium` PKGBUILD with every change marked `chromium-dwrite`.
 
+## google-chrome-dwrite (Google Chrome)
+
+Patches the official Google Chrome (`google-chrome`, `-beta` or `-unstable` from the
+AUR). Nothing to compile from Chromium; it takes a few seconds.
+
+```sh
+cd google-chrome-dwrite && makepkg -si      # build, install, and patch Chrome
+google-chrome-dwrite status                 # what is applied
+sudo google-chrome-dwrite patch             # re-apply by hand (normally automatic)
+sudo google-chrome-dwrite unpatch           # back to stock (also done on package removal)
+CHROME_DWRITE=0 google-chrome-stable        # stock rendering for one run
+```
+
+After every Chrome install or upgrade, a pacman hook runs `google-chrome-dwrite patch`.
+Restart Chrome to apply it.
+
+How it works:
+
+- `chrome-dwrite-locate` finds the hook points in the new `chrome` binary, which is
+  stripped. It looks for strings that survive rebuilds, then for the vtables and code
+  that use them. It also checks that Skia's struct layout is still the one the hooks
+  expect. The result is saved in `/var/lib/google-chrome-dwrite/<build-id>.conf`.
+- Chrome's launcher script (`/opt/google/chrome/google-chrome`) gets one line that
+  preloads `libchrome-dwrite.so`. At startup the library applies the hooks for the
+  running build, all in memory; the `chrome` binary on disk is never modified.
+  A build without a `.conf` file runs stock.
+- The hooks: `SkFontationsScalerContext` `generateMetrics` and `generateImage` get
+  their images from the engine, with Chrome-on-Windows gamma. `generatePath` gives
+  synthetic bold (a bold style on a font with no bold face) DirectWrite's unhinted
+  outline, rebuilt from the font by `fakebold.c`. `onFilterRec` keeps
+  the gray-from-ClearType flag. Blink's Linux-only 1px ascent/descent borrow is
+  skipped. `IncludeFontScaleInDeviceScale` is treated as false, as in
+  `chromium-dwrite-scale.patch`: the desktop text size (`omarchy` font size,
+  GTK `text-scaling-factor`) enlarges Chrome's UI fonts but no longer zooms pages.
+  Google's build has this check compiled inline (a vtable-pointer compare), so
+  those two branches are rewritten. The vtables are patched in place, so Chrome's
+  CFI checks still pass.
+
+Verified on Chrome 158.0.8127.107: the `gray_test` page and the working notes'
+`x_post` page (which has synthetic bold) match their Windows screenshots with 0 pixels
+different. A synthetic-bold glyph whose DirectWrite outline has more points than
+Chrome's hinted one stays stock (none seen so far).
+
+If a Chrome update changes too much, `patch` says the hook points were not found.
+That Chrome then runs stock until google-chrome-dwrite is updated. Chrome started
+without its launcher (e.g. `/opt/google/chrome/chrome` directly) is also stock.
+
 ## Layout
 
 | Path | What |
@@ -85,6 +133,7 @@ The PKGBUILD is Arch's `chromium` PKGBUILD with every change marked `chromium-dw
 | `engine/` | The rendering engine (plain C): `ttinterp.c` TrueType interpreter, `ttengine.c` scaling and grid fitting, `ttscan.c` scan converter, `dwglyph.c` sampling grids and filters |
 | `dwrite-text/` | FreeType preload shim, `dwrite-text` control script, Arch package |
 | `chromium-dwrite/` | Chromium patches and Arch package |
+| `google-chrome-dwrite/` | Google Chrome: hook-point locator, in-memory patch library, `google-chrome-dwrite` command, pacman hook, Arch package |
 
 ## License
 

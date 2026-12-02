@@ -1,0 +1,130 @@
+#!/bin/bash
+# google-chrome-dwrite: Windows (DirectWrite) text rendering for Google Chrome.
+#
+#   sudo google-chrome-dwrite patch     (re)apply to every installed Google Chrome
+#   sudo google-chrome-dwrite unpatch   back to stock
+#   google-chrome-dwrite status         show what is applied
+#
+# `patch` runs automatically after every google-chrome install/upgrade (pacman hook),
+# so normally there is nothing to do after a Chrome update. Run it by hand if Chrome
+# was updated some other way.
+#
+# How it works: chrome-dwrite-locate finds the hook points in the new chrome binary
+# and saves them to /var/lib/google-chrome-dwrite/<build-id>.conf, and Chrome's
+# launcher script (/opt/google/chrome/google-chrome) gets one line that preloads
+# libchrome-dwrite.so. The library patches Chrome in memory at startup; the chrome
+# binary itself is never modified. A Chrome build without a .conf runs stock.
+#
+# CHROME_DWRITE=0 google-chrome-stable   runs stock Chrome once.
+set -euo pipefail
+
+LIBDIR=/usr/lib/google-chrome-dwrite
+LIB=$LIBDIR/libchrome-dwrite.so
+LOCATE=$LIBDIR/chrome-dwrite-locate
+CONF=/var/lib/google-chrome-dwrite
+MARK='# google-chrome-dwrite'
+LINE="export LD_PRELOAD=\"$LIB\${LD_PRELOAD:+:\$LD_PRELOAD}\"  $MARK"
+
+chromes() {
+  local d
+  for d in /opt/google/chrome /opt/google/chrome-beta /opt/google/chrome-unstable; do
+    [ -x "$d/chrome" ] && echo "$d"
+  done
+  return 0
+}
+
+launcher() { # the wrapper script that execs the chrome binary
+  local d=$1 f
+  for f in "$d"/google-chrome "$d"/google-chrome-beta "$d"/google-chrome-unstable; do
+    [ -f "$f" ] && grep -q 'exec -a "$0" "$HERE/chrome"' "$f" && { echo "$f"; return 0; }
+  done
+  return 1
+}
+
+need_root() {
+  [ "$(id -u)" = 0 ] || { echo "google-chrome-dwrite: run as root (sudo google-chrome-dwrite $1)" >&2; exit 1; }
+}
+
+cmd_patch() {
+  need_root patch
+  [ -x "$LOCATE" ] && [ -r "$LIB" ] || { echo "google-chrome-dwrite: $LIBDIR is incomplete" >&2; exit 1; }
+  mkdir -p "$CONF"
+  local d keep=" " rc=0 found=0
+  for d in $(chromes); do
+    found=1
+    local tmp id l
+    tmp=$(mktemp "$CONF/.locate.XXXXXX")
+    if ! "$LOCATE" "$d/chrome" > "$tmp"; then
+      rm -f "$tmp"
+      echo "google-chrome-dwrite: $d/chrome: hook points not found, this Chrome runs stock." >&2
+      echo "  (Chrome changed too much for this version of google-chrome-dwrite.)" >&2
+      rc=1
+      continue
+    fi
+    id=$(sed -n 's/^build_id //p' "$tmp")
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$CONF/$id.conf"
+    keep="$keep$id.conf "
+    if ! l=$(launcher "$d"); then
+      echo "google-chrome-dwrite: no launcher script found in $d, run $d/chrome with LD_PRELOAD=$LIB" >&2
+      rc=1
+      continue
+    fi
+    if ! grep -qF "$MARK" "$l"; then
+      # insert our line right before the final exec
+      awk -v line="$LINE" '/^exec -a "\$0" "\$HERE\/chrome"/ && !done { print line; done=1 } { print }' "$l" > "$l.dwtmp"
+      chmod --reference="$l" "$l.dwtmp"
+      mv -f "$l.dwtmp" "$l"
+    fi
+    echo "google-chrome-dwrite: patched $d ($(sed -n 's/^features //p' "$CONF/$id.conf"))"
+  done
+  [ $found = 1 ] || echo "google-chrome-dwrite: no Google Chrome found in /opt/google" >&2
+  # forget builds that are no longer installed
+  local c
+  for c in "$CONF"/*.conf; do
+    [ -e "$c" ] || continue
+    case "$keep" in *" $(basename "$c") "*) ;; *) rm -f "$c" ;; esac
+  done
+  [ $found = 1 ] && echo "google-chrome-dwrite: restart Chrome to apply"
+  return $rc
+}
+
+cmd_unpatch() {
+  need_root unpatch
+  local d l
+  for d in $(chromes); do
+    if l=$(launcher "$d") && grep -qF "$MARK" "$l"; then
+      grep -vF "$MARK" "$l" > "$l.dwtmp"
+      chmod --reference="$l" "$l.dwtmp"
+      mv -f "$l.dwtmp" "$l"
+      echo "google-chrome-dwrite: unpatched $d"
+    fi
+  done
+  rm -f "$CONF"/*.conf
+  echo "google-chrome-dwrite: restart Chrome to apply"
+}
+
+cmd_status() {
+  local d l id ok=0
+  for d in $(chromes); do
+    echo "$d:"
+    if l=$(launcher "$d") && grep -qF "$MARK" "$l"; then echo "  launcher:   preloads $LIB"
+    else echo "  launcher:   not patched"; fi
+    id=$("$LOCATE" "$d/chrome" 2>/dev/null | sed -n 's/^build_id //p' || true)
+    if [ -n "$id" ] && [ -f "$CONF/$id.conf" ]; then
+      echo "  hooks:      $(sed -n 's/^features //p' "$CONF/$id.conf")"
+      ok=1
+    else
+      echo "  hooks:      none for this build (run: sudo google-chrome-dwrite patch)"
+    fi
+  done
+  [ -n "$(chromes)" ] || echo "no Google Chrome found in /opt/google"
+  [ $ok = 1 ]
+}
+
+case "${1:-status}" in
+  patch) cmd_patch ;;
+  unpatch) cmd_unpatch ;;
+  status) cmd_status ;;
+  *) echo "usage: google-chrome-dwrite patch|unpatch|status" >&2; exit 2 ;;
+esac

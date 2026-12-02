@@ -1,0 +1,38 @@
+# Local package: builds from this repository, no download.
+#   cd google-chrome-dwrite && makepkg -si       # install (patches Google Chrome)
+#   sudo pacman -R google-chrome-dwrite          # uninstall (unpatches Google Chrome)
+pkgname=google-chrome-dwrite
+pkgver=0.1.0
+pkgrel=2
+pkgdesc="DirectWrite (Windows ClearType) text rendering for Google Chrome, re-applied on every Chrome update"
+url="https://github.com/tanatosa/omarchy-windows-fonts"
+arch=(x86_64)
+license=(MIT)
+depends=(glibc bash)
+makedepends=(gcc make)
+optdepends=('google-chrome: the browser this patches (also -beta, -unstable)')
+install=google-chrome-dwrite.install
+options=(!lto !debug !strip)
+
+_repo="$(realpath "$startdir/..")"
+
+prepare() {
+  rm -rf "$srcdir/google-chrome-dwrite" "$srcdir/engine"
+  mkdir -p "$srcdir/google-chrome-dwrite" "$srcdir/engine"
+  cp "$_repo"/google-chrome-dwrite/{Makefile,hook.c,fakebold.c,fakebold.h,locate.c,google-chrome-dwrite,google-chrome-dwrite.hook} \
+     "$srcdir/google-chrome-dwrite/"
+  cp "$_repo"/engine/*.{c,h,inc} "$srcdir/engine/"
+}
+
+build() {
+  make -C "$srcdir/google-chrome-dwrite"
+}
+
+package() {
+  cd "$srcdir/google-chrome-dwrite"
+  install -Dm755 libchrome-dwrite.so "$pkgdir/usr/lib/google-chrome-dwrite/libchrome-dwrite.so"
+  install -Dm755 chrome-dwrite-locate "$pkgdir/usr/lib/google-chrome-dwrite/chrome-dwrite-locate"
+  install -Dm755 google-chrome-dwrite "$pkgdir/usr/bin/google-chrome-dwrite"
+  install -Dm644 google-chrome-dwrite.hook "$pkgdir/usr/share/libalpm/hooks/google-chrome-dwrite.hook"
+  install -dm755 "$pkgdir/var/lib/google-chrome-dwrite"
+}

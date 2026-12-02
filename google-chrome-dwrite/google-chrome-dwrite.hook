@@ -1,0 +1,13 @@
+# Re-apply DirectWrite text rendering after Google Chrome is installed or updated.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = google-chrome
+Target = google-chrome-beta
+Target = google-chrome-unstable
+
+[Action]
+Description = Applying DirectWrite text rendering to Google Chrome...
+When = PostTransaction
+Exec = /usr/bin/google-chrome-dwrite patch

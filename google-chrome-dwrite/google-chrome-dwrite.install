@@ -1,0 +1,11 @@
+post_install() {
+  google-chrome-dwrite patch || true
+  echo ">> Google Chrome updates are re-patched automatically (pacman hook)."
+  echo ">> Check with: google-chrome-dwrite status"
+}
+post_upgrade() {
+  google-chrome-dwrite patch || true
+}
+pre_remove() {
+  google-chrome-dwrite unpatch || true
+}
