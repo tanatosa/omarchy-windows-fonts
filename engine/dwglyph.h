@@ -1,5 +1,6 @@
-/* dwglyph: DWrite-style glyph coverage from the standalone engine (raster/ttengine.c).
- * Shared by the FreeType shim (dwft/shim.c) and the Chromium Skia patch.
+/* dwglyph: DWrite-style glyph coverage from the standalone engine (ttengine.c).
+ * Shared by the FreeType shim (dwrite-text/shim.c), the Chromium Skia patch and the
+ * Google Chrome hook (google-chrome-dwrite/hook.c).
  *
  * One glyph = what Chrome on Windows gets from DWrite (SkScalerContext_DW): an
  * engine-hinted outline at DWrite's oversampling, DWrite's scan converter (ttscan)

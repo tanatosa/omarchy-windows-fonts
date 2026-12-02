@@ -117,9 +117,7 @@ How it works:
   those two branches are rewritten. The vtables are patched in place, so Chrome's
   CFI checks still pass.
 
-Verified on Chrome 158.0.8127.107: the `gray_test` page and the working notes'
-`x_post` page (which has synthetic bold) match their Windows screenshots with 0 pixels
-different. A synthetic-bold glyph whose DirectWrite outline has more points than
+Verified on Chrome 158.0.8127.107. A synthetic-bold glyph whose DirectWrite outline has more points than
 Chrome's hinted one stays stock (none seen so far).
 
 ### Windows user agent (optional)
