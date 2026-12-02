@@ -15,7 +15,7 @@
 # Runtime switch: CHROMIUM_DWRITE=0 chromium  -> stock rendering.
 pkgname=chromium-dwrite
 pkgver=158.0.8127.88
-pkgrel=7
+pkgrel=8
 _launcher_ver=8
 _manual_clone=0
 _system_clang=1
@@ -144,8 +144,8 @@ fi
 
 # chromium-dwrite: Skia patches; engine sources are copied from this repository
 source+=(chromium-dwrite-skia.patch chromium-dwrite-gn.patch chromium-dwrite-blink.patch
-         chromium-dwrite-scale.patch)
-sha256sums+=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+         chromium-dwrite-scale.patch chromium-dwrite-ua.patch)
+sha256sums+=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 _dwrite_repo="$(realpath "$startdir/..")"
 
 # Possible replacements are listed in build/linux/unbundle/replace_gn_files.py
@@ -213,6 +213,7 @@ prepare() {
   patch -Np1 -i ../chromium-dwrite-gn.patch
   patch -Np1 -i ../chromium-dwrite-blink.patch   # Windows ascent/descent rounding
   patch -Np1 -i ../chromium-dwrite-scale.patch   # Windows text scale: UI fonts only, not page DPR
+  patch -Np1 -i ../chromium-dwrite-ua.patch      # --windows-user-agent: present as Chrome on Windows
 
   # Allow building against system libraries in official builds
   sed -i 's/OFFICIAL_BUILD/GOOGLE_CHROME_BUILD/' \

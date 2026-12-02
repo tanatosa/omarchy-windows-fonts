@@ -1,0 +1,81 @@
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -54,6 +54,15 @@
+ 
+ namespace {
+ 
++// chromium-dwrite: --windows-user-agent presents the browser as Chrome on Windows 11
++// x64 (user agent string, client hints, navigator.platform), so sites serve the pages
++// they serve Windows (e.g. Segoe UI font stacks).
++bool WindowsUserAgent() {
++  static const bool on =
++      base::CommandLine::ForCurrentProcess()->HasSwitch("windows-user-agent");
++  return on;
++}
++
+ #if BUILDFLAG(IS_WIN)
+ 
+ // The registry key where the UniversalApiContract version value can be read
+@@ -456,6 +465,9 @@
+   }
+ #endif
+ 
++  if (WindowsUserAgent()) {
++    return BuildUserAgentFromOSAndProduct("Windows NT 10.0; Win64; x64", product);
++  }
+   return ShouldSendUserAgentUnifiedPlatform()
+              ? BuildUnifiedPlatformUserAgentFromProduct(product)
+              : BuildUserAgentFromProduct(product);
+@@ -570,6 +582,9 @@
+ }
+ 
+ std::string GetPlatformVersion() {
++  if (WindowsUserAgent()) {
++    return "19.0.0";  // Windows 11 24H2
++  }
+ #if BUILDFLAG(IS_ANDROID)
+   // For Android XR or desktop form factors, report a non-empty platform
+   // version when kAndroidDesktopUAPlatform is enabled to follow the spec:
+@@ -601,6 +616,9 @@
+ }
+ 
+ std::string GetPlatformForUAMetadata() {
++  if (WindowsUserAgent()) {
++    return "Windows";
++  }
+ #if BUILDFLAG(IS_ANDROID)
+   if (base::android::device_info::is_desktop() ||
+       base::android::device_info::is_xr()) {
+@@ -699,6 +717,9 @@
+ // Return the CPU architecture in Windows/Mac/POSIX/Fuchsia and the empty string
+ // on Android or if unknown.
+ std::string GetCpuArchitecture() {
++  if (WindowsUserAgent()) {
++    return "x86";
++  }
+ #if BUILDFLAG(IS_WIN)
+   base::win::OSInfo::WindowsArchitecture windows_architecture =
+       base::win::OSInfo::GetInstance()->GetArchitecture();
+@@ -748,6 +769,9 @@
+ // Return the CPU bitness in Windows/Mac/POSIX/Fuchsia and the empty string
+ // on Android.
+ std::string GetCpuBitness() {
++  if (WindowsUserAgent()) {
++    return "64";
++  }
+ #if BUILDFLAG(IS_WIN)
+   return (base::win::OSInfo::GetInstance()->GetArchitecture() ==
+           base::win::OSInfo::X86_ARCHITECTURE)
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -74,6 +74,10 @@
+     return NavigatorID::platform();
+   }
+ #endif
++  // chromium-dwrite: with a Windows user agent (--windows-user-agent), say so here too.
++  if (userAgent().contains("Windows NT")) {
++    return "Win32";
++  }
+   return GetReducedNavigatorPlatform();
+ }
+ 

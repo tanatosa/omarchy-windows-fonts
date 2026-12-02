@@ -16,6 +16,11 @@
 # binary itself is never modified. A Chrome build without a .conf runs stock.
 #
 # CHROME_DWRITE=0 google-chrome-stable   runs stock Chrome once.
+#
+# --windows-user-agent (e.g. in ~/.config/chrome-flags.conf) makes Chrome send the user
+# agent of Chrome on Windows (same version), so sites serve the pages they serve Windows.
+# The launcher turns it into --user-agent=...; the major version is filled in by `patch`,
+# which runs again on every Chrome update.
 set -euo pipefail
 
 LIBDIR=/usr/lib/google-chrome-dwrite
@@ -24,6 +29,11 @@ LOCATE=$LIBDIR/chrome-dwrite-locate
 CONF=/var/lib/google-chrome-dwrite
 MARK='# google-chrome-dwrite'
 LINE="export LD_PRELOAD=\"$LIB\${LD_PRELOAD:+:\$LD_PRELOAD}\"  $MARK"
+
+ua_line() { # $1 = Chrome major version
+  local ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$1.0.0.0 Safari/537.36"
+  echo "_dw=(); for _a in \"\$@\"; do [[ \$_a == --windows-user-agent ]] && _a=\"--user-agent=$ua\"; _dw+=(\"\$_a\"); done; set -- \"\${_dw[@]}\"; unset _dw _a  $MARK"
+}
 
 chromes() {
   local d
@@ -70,12 +80,19 @@ cmd_patch() {
       rc=1
       continue
     fi
-    if ! grep -qF "$MARK" "$l"; then
-      # insert our line right before the final exec
-      awk -v line="$LINE" '/^exec -a "\$0" "\$HERE\/chrome"/ && !done { print line; done=1 } { print }' "$l" > "$l.dwtmp"
-      chmod --reference="$l" "$l.dwtmp"
-      mv -f "$l.dwtmp" "$l"
+    local major lines
+    major=$("$d/chrome" --version 2>/dev/null | grep -o '[0-9][0-9]*\.[0-9.]*' | head -1 | cut -d. -f1 || true)
+    lines="$LINE"
+    if [ -n "$major" ]; then
+      lines="$lines"$'\n'"$(ua_line "$major")"
+    else
+      echo "google-chrome-dwrite: $d/chrome: version unknown, --windows-user-agent not available" >&2
     fi
+    # (re)insert our lines right before the final exec
+    grep -vF "$MARK" "$l" |
+      awk -v lines="$lines" '/^exec -a "\$0" "\$HERE\/chrome"/ && !done { print lines; done=1 } { print }' > "$l.dwtmp"
+    chmod --reference="$l" "$l.dwtmp"
+    mv -f "$l.dwtmp" "$l"
     echo "google-chrome-dwrite: patched $d ($(sed -n 's/^features //p' "$CONF/$id.conf"))"
   done
   [ $found = 1 ] || echo "google-chrome-dwrite: no Google Chrome found in /opt/google" >&2

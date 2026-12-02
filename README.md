@@ -122,6 +122,22 @@ Verified on Chrome 158.0.8127.107: the `gray_test` page and the working notes'
 different. A synthetic-bold glyph whose DirectWrite outline has more points than
 Chrome's hinted one stays stock (none seen so far).
 
+### Windows user agent (optional)
+
+Some sites serve Linux browsers different pages from Windows ones. Facebook, for
+example, asks Linux for `Helvetica, Arial` where Windows gets Segoe UI. With
+`--windows-user-agent` in `~/.config/chrome-flags.conf` or `~/.config/chromium-flags.conf`,
+the browser presents itself as Chrome on Windows 11 x64, with its real version:
+
+- chromium-dwrite (`chromium-dwrite-ua.patch`): the user agent string, the client hints
+  (`Sec-CH-UA-Platform: "Windows"`, platform version, architecture) and
+  `navigator.platform` (`Win32`).
+- Google Chrome (launcher line added by `google-chrome-dwrite patch`): the user agent
+  string only. The client hints and `navigator.platform` still say Linux, because
+  those are fixed inside Google's binary.
+
+Remove the line to go back to the normal Linux user agent.
+
 If a Chrome update changes too much, `patch` says the hook points were not found.
 That Chrome then runs stock until google-chrome-dwrite is updated. Chrome started
 without its launcher (e.g. `/opt/google/chrome/chrome` directly) is also stock.
