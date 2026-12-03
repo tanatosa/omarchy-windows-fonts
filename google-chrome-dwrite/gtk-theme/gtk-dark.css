@@ -1,0 +1,4 @@
+/* Google Chrome's UI font, as on Windows: Segoe UI 9pt (12px at 100% text size).
+ * google-chrome-dwrite sets GTK_THEME=Chrome-DWrite in Chrome alone; the rest is Adwaita. */
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");
+* { font-family: "Segoe UI"; font-size: 9pt; }

@@ -30,6 +30,7 @@
  *   CHROME_DWRITE=0        stock rendering for this run
  *   CHROME_DWRITE_DEBUG=1  report what was hooked on stderr
  *   CHROME_DWRITE_CONF_DIR another directory of <build-id>.conf files (testing)
+ *   CHROME_DWRITE_UI_FONT=0 keep the GTK UI font (no Chrome-DWrite theme)
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -474,6 +475,44 @@ static void strip_preload(void) {
     }
 }
 
+/* UI font: Chrome takes its tab, menu and system-ui font from the GTK3 style context.
+ * The Chrome-DWrite theme (Adwaita + Segoe UI 9pt, as Chrome on Windows) is set before GTK
+ * starts, unless the user chose a GTK_THEME. CHROME_DWRITE_UI_FONT=0 turns it off. */
+#define UI_THEME "Chrome-DWrite"
+#define UI_THEME_MARK "CHROME_DWRITE_GTK_THEME"
+#ifndef UI_THEME_DIR
+#define UI_THEME_DIR "/usr/share/themes"
+#endif
+
+static void set_ui_theme(void) {
+    const char *e = getenv("CHROME_DWRITE_UI_FONT");
+    if ((e && e[0] == '0') || getenv("GTK_THEME")) return;
+    if (access(UI_THEME_DIR "/" UI_THEME "/gtk-3.0/gtk.css", R_OK)) return;
+    setenv("GTK_THEME", UI_THEME, 1);
+    setenv(UI_THEME_MARK, "1", 1);
+}
+
+/* Programs Chrome starts (xdg-open, file managers...) keep the user's own theme. environ
+ * is edited directly: bash, for one, has its own getenv/unsetenv that are not ready yet. */
+static void drop_env(const char *name_eq, const char *only_value) {
+    extern char **environ;
+    size_t n = strlen(name_eq);
+    char **w = environ;
+    for (char **r = environ; r && *r; r++)
+        if (strncmp(*r, name_eq, n) || (only_value && strcmp(*r + n, only_value))) *w++ = *r;
+    if (w) *w = NULL;
+}
+
+static void clear_ui_theme(void) {
+    extern char **environ;
+    bool marked = false;
+    for (char **r = environ; r && *r; r++)
+        if (!strncmp(*r, UI_THEME_MARK "=", sizeof UI_THEME_MARK)) marked = true;
+    if (!marked) return;
+    drop_env("GTK_THEME=", UI_THEME);
+    drop_env(UI_THEME_MARK "=", NULL);
+}
+
 __attribute__((constructor)) static void chrome_dwrite_init(void) {
     const char *e = getenv("CHROME_DWRITE_DEBUG");
     debug = e && *e && *e != '0';
@@ -485,6 +524,7 @@ __attribute__((constructor)) static void chrome_dwrite_init(void) {
     if (!f) { /* not Chrome, or a Chrome build that was not located: stay out */
         if (debug) fprintf(stderr, "chrome-dwrite: no %s, not hooking\n", path);
         strip_preload();
+        clear_ui_theme();
         return;
     }
     e = getenv("CHROME_DWRITE");
@@ -548,4 +588,5 @@ __attribute__((constructor)) static void chrome_dwrite_init(void) {
         if (debug) fprintf(stderr, "chrome-dwrite: %s code patch %s at %#lx\n", ok ? "applied" : "skipped", code[i].what, code[i].va);
     }
     if (gtk_vt) hook_slot(gtk_vt, 8, gtk_fn, (void *)hook_false, "IncludeFontScaleInDeviceScale");
+    set_ui_theme();
 }

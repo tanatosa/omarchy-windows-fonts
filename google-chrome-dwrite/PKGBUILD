@@ -3,7 +3,7 @@
 #   sudo pacman -R google-chrome-dwrite          # uninstall (unpatches Google Chrome)
 pkgname=google-chrome-dwrite
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc="DirectWrite (Windows ClearType) text rendering for Google Chrome, re-applied on every Chrome update"
 url="https://github.com/tanatosa/omarchy-windows-fonts"
 arch=(x86_64)
@@ -19,7 +19,7 @@ _repo="$(realpath "$startdir/..")"
 prepare() {
   rm -rf "$srcdir/google-chrome-dwrite" "$srcdir/engine"
   mkdir -p "$srcdir/google-chrome-dwrite" "$srcdir/engine"
-  cp "$_repo"/google-chrome-dwrite/{Makefile,hook.c,fakebold.c,fakebold.h,locate.c,google-chrome-dwrite,google-chrome-dwrite.hook} \
+  cp -r "$_repo"/google-chrome-dwrite/{Makefile,hook.c,fakebold.c,fakebold.h,locate.c,google-chrome-dwrite,google-chrome-dwrite.hook,gtk-theme} \
      "$srcdir/google-chrome-dwrite/"
   cp "$_repo"/engine/*.{c,h,inc} "$srcdir/engine/"
 }
@@ -35,4 +35,6 @@ package() {
   install -Dm755 google-chrome-dwrite "$pkgdir/usr/bin/google-chrome-dwrite"
   install -Dm644 google-chrome-dwrite.hook "$pkgdir/usr/share/libalpm/hooks/google-chrome-dwrite.hook"
   install -dm755 "$pkgdir/var/lib/google-chrome-dwrite"
+  install -Dm644 gtk-theme/index.theme "$pkgdir/usr/share/themes/Chrome-DWrite/index.theme"
+  install -Dm644 gtk-theme/gtk.css gtk-theme/gtk-dark.css -t "$pkgdir/usr/share/themes/Chrome-DWrite/gtk-3.0/"
 }
