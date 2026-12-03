@@ -1,5 +1,5 @@
 diff --git i/src/ports/SkFontHost_FreeType.cpp w/src/ports/SkFontHost_FreeType.cpp
-index 1534ed3..fbb8993 100644
+index 1534ed3..0ae6c9a 100644
 --- i/src/ports/SkFontHost_FreeType.cpp
 +++ w/src/ports/SkFontHost_FreeType.cpp
 @@ -44,7 +44,11 @@
@@ -173,8 +173,28 @@ index 1534ed3..fbb8993 100644
      if (FT_Load_Glyph(fFace, glyph.getGlyphID(), fLoadGlyphFlags)) {
          sk_bzero(imageBuffer, glyph.imageSize());
          return;
+@@ -1609,6 +1735,19 @@ void SkScalerContext_FreeType::generateFontMetrics(SkFontMetrics* metrics) {
+             ascent = -SkIntToScalar(face->ascender) / upem;
+             descent = -SkIntToScalar(face->descender) / upem;
+             leading = SkIntToScalar(face->height + (face->descender - face->ascender)) / upem;
++            // chromium-dwrite: DWrite's DWRITE_FONT_METRICS (SkScalerContext_DW) take
++            // ascent/descent from OS/2 usWinAscent/usWinDescent, and the line gap is GDI's
++            // external leading: max(0, hhea (ascender - descender + lineGap) - win height).
++            // Differs from hhea for e.g. Calibri and Consolas. Variable fonts keep hhea.
++            TT_HoriHeader* hhea = (TT_HoriHeader*) FT_Get_Sfnt_Table(face, ft_sfnt_hhea);
++            if (dw_enabled() && os2 && os2->version != 0xFFFF && hhea &&
++                os2->usWinAscent + os2->usWinDescent > 0 && !FT_HAS_MULTIPLE_MASTERS(face)) {
++                int winHeight = os2->usWinAscent + os2->usWinDescent;
++                int hheaHeight = hhea->Ascender - hhea->Descender + hhea->Line_Gap;
++                ascent = -SkIntToScalar(os2->usWinAscent) / upem;
++                descent = SkIntToScalar(os2->usWinDescent) / upem;
++                leading = SkIntToScalar(std::max(0, hheaHeight - winHeight)) / upem;
++            }
+         }
+         xmin = SkIntToScalar(face->bbox.xMin) / upem;
+         xmax = SkIntToScalar(face->bbox.xMax) / upem;
 diff --git i/src/ports/SkTypeface_fontations.cpp w/src/ports/SkTypeface_fontations.cpp
-index e0a0489..2b47a06 100644
+index e0a0489..c507318 100644
 --- i/src/ports/SkTypeface_fontations.cpp
 +++ w/src/ports/SkTypeface_fontations.cpp
 @@ -4,6 +4,15 @@
@@ -494,7 +514,52 @@ index e0a0489..2b47a06 100644
          if (auto path = generatePathForGlyphId(glyphId, fScale.y(),
                                                 *fHintingInstance, scalerMetrics)) {
              if (auto newpath = path->tryMakeTransform(fRemainingMatrix)) {
-@@ -986,6 +1232,9 @@ private:
+@@ -914,6 +1160,36 @@ protected:
+         return nullptr;
+     }
+ 
++    // chromium-dwrite: DWrite's DWRITE_FONT_METRICS (SkScalerContext_DW) take ascent/descent
++    // from OS/2 usWinAscent/usWinDescent unless USE_TYPO_METRICS is set, and the line gap is
++    // GDI's external leading: max(0, hhea (ascender - descender + lineGap) - win height).
++    // Skrifa uses hhea, which differs for e.g. Calibri and Consolas. Variable fonts keep it.
++    void dwLineMetrics(SkFontMetrics* m) {
++        auto tag = [](char a, char b, char c, char d) { return SkSetFourByteTag(a, b, c, d); };
++        if (fontations_ffi::table_data(fBridgeFontRef, tag('f', 'v', 'a', 'r'), 0,
++                                       rust::Slice<uint8_t>())) {
++            return;
++        }
++        uint8_t os2[78], hhea[12];
++        if (fontations_ffi::table_data(fBridgeFontRef, tag('O', 'S', '/', '2'), 0,
++                                       rust::Slice<uint8_t>(os2, sizeof(os2))) != sizeof(os2) ||
++            fontations_ffi::table_data(fBridgeFontRef, tag('h', 'h', 'e', 'a'), 0,
++                                       rust::Slice<uint8_t>(hhea, sizeof(hhea))) != sizeof(hhea)) {
++            return;
++        }
++        auto u16 = [](const uint8_t* p) { return int((p[0] << 8) | p[1]); };
++        auto s16 = [](const uint8_t* p) { return int(int16_t((p[0] << 8) | p[1])); };
++        int upem = fontations_ffi::units_per_em_or_zero(fBridgeFontRef);
++        if (u16(os2 + 62) & (1 << 7) || upem <= 0) return;  // USE_TYPO_METRICS: as skrifa
++        int winAscent = u16(os2 + 74), winDescent = u16(os2 + 76);
++        if (winAscent + winDescent <= 0) return;
++        int hheaHeight = s16(hhea + 4) - s16(hhea + 6) + s16(hhea + 8);
++        float scale = fScale.y() / upem;
++        m->fAscent = -winAscent * scale;
++        m->fDescent = winDescent * scale;
++        m->fLeading = std::max(0, hheaHeight - winAscent - winDescent) * scale;
++    }
++
+     void generateFontMetrics(SkFontMetrics* out_metrics) override {
+         fontations_ffi::Metrics metrics =
+                 fontations_ffi::get_skia_metrics(fBridgeFontRef, fScale.y(), fBridgeNormalizedCoords);
+@@ -929,6 +1205,7 @@ protected:
+         out_metrics->fXHeight = -metrics.x_height;
+         out_metrics->fCapHeight = -metrics.cap_height;
+         out_metrics->fFlags = 0;
++        if (dw_enabled()) dwLineMetrics(out_metrics);
+ 
+         // Cap height synthesis.
+         if (!out_metrics->fCapHeight) {
+@@ -986,6 +1263,9 @@ private:
      const SkSpan<const SkColor> fPalette;
      rust::Box<fontations_ffi::BridgeHintingInstance> fHintingInstance;
      bool fDoLinearMetrics = false;

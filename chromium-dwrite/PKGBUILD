@@ -15,7 +15,7 @@
 # Runtime switch: CHROMIUM_DWRITE=0 chromium  -> stock rendering.
 pkgname=chromium-dwrite
 pkgver=158.0.8127.88
-pkgrel=9
+pkgrel=10
 _launcher_ver=8
 _manual_clone=0
 _system_clang=1
