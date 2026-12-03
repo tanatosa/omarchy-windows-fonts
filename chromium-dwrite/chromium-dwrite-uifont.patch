@@ -1,0 +1,51 @@
+# chromium-dwrite: Chrome-on-Windows UI font (Segoe UI 9pt) instead of the GTK font. Applies after chromium-dwrite-scale.patch.
+--- a/ui/gtk/gtk_ui.cc
++++ b/ui/gtk/gtk_ui.cc
+@@ -198,6 +198,26 @@
+   return !dwrite && platform.IncludeFontScaleInDeviceScale();
+ }
+ 
++// chromium-dwrite: UI font, see InitializeFontSettings().
++constexpr char kWindowsUiFont[] = "Segoe UI";
++
++bool UseWindowsUiFont() {
++  static const bool use = [] {
++    const char* e = getenv("CHROMIUM_DWRITE");
++    const char* u = getenv("CHROMIUM_DWRITE_UI_FONT");
++    if ((e && e[0] == '0') || (u && u[0] == '0')) {
++      return false;
++    }
++    gfx::FontRenderParamsQuery query;
++    query.families = {kWindowsUiFont};
++    query.point_size = 9;
++    std::string family;
++    gfx::GetFontRenderParams(query, &family);
++    return family == kWindowsUiFont;
++  }();
++  return use;
++}
++
+ }  // namespace
+ 
+ GtkUi::GtkUi() : window_frame_actions_() {}
+@@ -353,8 +373,19 @@
+   if (GtkCheckVersion(4)) {
+     pango_size /= GetFontScale();
+   }
++  // chromium-dwrite: the UI font of Chrome on Windows, Segoe UI 9pt (12px at
++  // 100% text size), also used for system-ui in pages. Kept only when
++  // fontconfig really has Segoe UI. CHROMIUM_DWRITE_UI_FONT=0 keeps GTK's font.
++  const bool windows_ui_font = UseWindowsUiFont();
++  if (windows_ui_font) {
++    query.families = {kWindowsUiFont};
++    pango_size = 9;
++  }
+   double size_pixels;
+-  if (pango_font_description_get_size_is_absolute(desc)) {
++  if (windows_ui_font) {
++    size_pixels = pango_size * kDefaultDPI / 72.0;
++    query.point_size = std::round(pango_size);
++  } else if (pango_font_description_get_size_is_absolute(desc)) {
+     // If the size is absolute, it's specified in Pango units. There are
+     // PANGO_SCALE Pango units in a device unit (pixel).
+     size_pixels = pango_size;
