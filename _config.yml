@@ -1,0 +1,9 @@
+title: Windows (DirectWrite) text rendering for Omarchy
+description: Make Linux text look like Windows. A DirectWrite/ClearType-compatible TrueType rasteriser for Omarchy (Arch + Hyprland) - a FreeType shim for desktop apps and pixel-exact patches for Chromium and Google Chrome.
+theme: jekyll-theme-primer
+exclude:
+  - CLAUDE.md
+  - engine
+  - dwrite-text
+  - chromium-dwrite
+  - google-chrome-dwrite
