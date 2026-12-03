@@ -13,3 +13,8 @@ typedef struct {
  * Returns 0 on success (out may be empty), nonzero if the glyph cannot be read. */
 int fb_outline(const uint8_t *data, size_t size, int ttc, unsigned gid, float em, fb_path *out);
 void fb_path_free(fb_path *p);
+
+/* Line metrics as DirectWrite reports them (font units), when they differ in kind from
+ * Fontations' (no USE_TYPO_METRICS, not variable). Returns 0 if out was filled. */
+typedef struct { int upem, ascent, descent, line_gap; } fb_line;
+int fb_line_metrics(const uint8_t *data, size_t size, int ttc, fb_line *out);

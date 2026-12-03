@@ -11,7 +11,7 @@
  *        SK_ABORT("Bad format") in SkTypeface_fontations.cpp is generateImage, slot 3
  *        of a 7-slot vtable (dtor, dtor, generateMetrics, generateImage, generatePath,
  *        generateDrawable, generateFontMetrics); generatePath (slot 4) is hooked for fake
- *        bold.
+ *        bold, generateFontMetrics (slot 6) for DirectWrite's line metrics.
  *        SkTypeface_Fontations vtable: the function that stores the scaler vtable
  *        pointer (the scaler's constructor, inlined into onCreateScalerContext*) sits
  *        in slot 7 or 8 of a 34-slot vtable; slot 9 is onFilterRec, slot 13 onOpenStream.
@@ -542,6 +542,7 @@ int main(int argc, char **argv) {
     printf("scaler_metrics %#lx\n", ptr_at(scaler_vt + 16));
     printf("scaler_image %#lx\n", ptr_at(scaler_vt + 24));
     printf("scaler_path %#lx\n", ptr_at(scaler_vt + 32));
+    printf("scaler_fontmetrics %#lx\n", ptr_at(scaler_vt + 48));
     printf("typeface_vtable %#lx\n", typeface_vt);
     printf("typeface_filterrec %#lx\n", ptr_at(typeface_vt + 72));
 
@@ -578,6 +579,6 @@ int main(int argc, char **argv) {
         warn("desktop text scale: %d devirtualized call sites (expected 2), not patched: "
              "the text size setting keeps changing page zoom", ns);
     }
-    printf("features glyphs fake-bold%s%s\n", nb == 1 ? " line-metrics" : "", (ns == 2 || (ns == 0 && gvt)) ? " text-scale" : "");
+    printf("features glyphs fake-bold font-metrics%s%s\n", nb == 1 ? " line-metrics" : "", (ns == 2 || (ns == 0 && gvt)) ? " text-scale" : "");
     return 0;
 }

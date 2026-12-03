@@ -7,6 +7,9 @@
  *   SkFontationsScalerContext::generateMetrics / generateImage (vtable slots 2, 3):
  *       plain TrueType glyphs get their image from the DirectWrite-compatible engine
  *       (../engine), blended with Chrome-on-Windows gamma (sRGB, contrast 1).
+ *   SkFontationsScalerContext::generateFontMetrics (slot 6): ascent, descent and line
+ *       gap as DirectWrite reports them (OS/2 win metrics, GDI external leading) instead
+ *       of hhea; differs for e.g. Calibri and Consolas (line height, line-through).
  *   SkFontationsScalerContext::generatePath (slot 4): fake bold (stroke-and-fill) is
  *       drawn from DirectWrite's unhinted outline (fakebold.c), written over the path
  *       Fontations just built.
@@ -86,6 +89,8 @@ enum {
      * fConvexity (+120), fSegmentMask (+121), fType (+122) */
     PD_POINTS = 48, PD_CONICS = 64, PD_VERBS = 80, PD_BOUNDS = 96,
     PD_CONVEXITY = 120, PD_SEGMENT_MASK = 121, PD_TYPE = 122, PD_SIZE = 128,
+    /* SkFontMetrics: fFlags, fTop, fAscent (+8), fDescent (+12), fBottom, fLeading (+20) */
+    FM_ASCENT = 8, FM_DESCENT = 12, FM_LEADING = 20,
 };
 enum { kFrameAndFill = 0x1, kEmbolden = 0x8, kSubpixel = 0x10, kLCD_Vertical = 0x200, kLCD_BGR = 0x400, kGenA8FromLCD = 0x800 };
 enum { MASK_A8 = 1, MASK_LCD16 = 4 };
@@ -258,10 +263,12 @@ typedef void *(*metrics_fn)(void *ret, void *self, const void *glyph, void *allo
 typedef void (*image_fn)(void *self, const void *glyph, void *buf);
 typedef void (*filterrec_fn)(const void *self, void *rec);
 typedef void *(*path_fn)(void *ret, void *self, const void *glyph);
+typedef void (*fontmetrics_fn)(void *self, void *metrics);
 static metrics_fn orig_metrics;
 static image_fn orig_image;
 static filterrec_fn orig_filterrec;
 static path_fn orig_path;
+static fontmetrics_fn orig_fontmetrics;
 static unsigned long fb_done, fb_skipped;
 
 /* GlyphMetrics SkFontationsScalerContext::generateMetrics(const SkGlyph&, SkArenaAlloc*) */
@@ -365,6 +372,25 @@ static void *hook_path(void *ret, void *self, const void *glyph) {
     orig_path(ret, self, glyph);
     dw_fakebold(ret, self, glyph);
     return ret;
+}
+
+/* void SkFontationsScalerContext::generateFontMetrics(SkFontMetrics*): DirectWrite's
+ * ascent/descent/line gap (fb_line_metrics), as chromium-dwrite does. */
+static void hook_fontmetrics(void *self, void *m) {
+    orig_fontmetrics(self, m);
+    if (!m) return;
+    const font_entry *e = entry_for(self);
+    if (!e) return;
+    pthread_mutex_lock(&fonts_lock);
+    font_entry c = *e;
+    pthread_mutex_unlock(&fonts_lock);
+    fb_line lm;
+    if (!c.bytes || fb_line_metrics(c.bytes, c.size, (int)c.ttc, &lm)) return;
+    float scale = LD(float, self, SC_SCALE + 4) / (float)lm.upem;
+    if (!isfinite(scale)) return;
+    LD(float, m, FM_ASCENT) = -(float)lm.ascent * scale;
+    LD(float, m, FM_DESCENT) = (float)lm.descent * scale;
+    LD(float, m, FM_LEADING) = (float)lm.line_gap * scale;
 }
 
 /* void SkTypeface_Fontations::onFilterRec(SkScalerContextRec*) const */
@@ -533,7 +559,7 @@ __attribute__((constructor)) static void chrome_dwrite_init(void) {
         return;
     }
 
-    uint64_t sc_vt = 0, sc_metrics = 0, sc_image = 0, sc_path = 0, tf_vt = 0, tf_fr = 0, gtk_vt = 0, gtk_fn = 0;
+    uint64_t sc_vt = 0, sc_metrics = 0, sc_image = 0, sc_path = 0, sc_fontmetrics = 0, tf_vt = 0, tf_fr = 0, gtk_vt = 0, gtk_fn = 0;
     struct { char what[32]; uint64_t va; uint8_t old[8], repl[8]; int n; } code[8];
     int ncode = 0;
     char line[512], key[64], a[128], b[64], c[64], d[64];
@@ -549,6 +575,7 @@ __attribute__((constructor)) static void chrome_dwrite_init(void) {
         else if (!strcmp(key, "scaler_metrics")) sc_metrics = v;
         else if (!strcmp(key, "scaler_image")) sc_image = v;
         else if (!strcmp(key, "scaler_path")) sc_path = v;
+        else if (!strcmp(key, "scaler_fontmetrics")) sc_fontmetrics = v;
         else if (!strcmp(key, "typeface_vtable")) tf_vt = v;
         else if (!strcmp(key, "typeface_filterrec")) tf_fr = v;
         else if (!strcmp(key, "gtk_wayland_vtable")) gtk_vt = v;
@@ -574,6 +601,9 @@ __attribute__((constructor)) static void chrome_dwrite_init(void) {
             orig_metrics = (metrics_fn)hook_slot(sc_vt, 2, sc_metrics, (void *)hook_metrics, "generateMetrics");
         orig_filterrec = (filterrec_fn)hook_slot(tf_vt, 9, tf_fr, (void *)hook_filterrec, "onFilterRec");
         if (sc_path) orig_path = (path_fn)hook_slot(sc_vt, 4, sc_path, (void *)hook_path, "generatePath");
+        if (sc_fontmetrics)
+            orig_fontmetrics = (fontmetrics_fn)hook_slot(sc_vt, 6, sc_fontmetrics, (void *)hook_fontmetrics,
+                                                         "generateFontMetrics");
     }
     /* code patches (Blink line metrics, devirtualized text-scale checks): all sites of a
      * feature are verified first, then all applied, so a feature is never half-done */

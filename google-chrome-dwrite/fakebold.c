@@ -507,3 +507,37 @@ int fb_outline(const uint8_t *data, size_t size, int ttc, unsigned gid, float em
     if (r) fb_path_free(out);
     return r;
 }
+
+/* ---- line metrics ----------------------------------------------------------- */
+
+/* DirectWrite's DWRITE_FONT_METRICS, as Chrome on Windows gets them: unless OS/2
+ * USE_TYPO_METRICS is set, ascent/descent are usWinAscent/usWinDescent and the line gap is
+ * GDI's external leading, max(0, hhea (ascender - descender + lineGap) - win height).
+ * Fontations uses hhea, which differs for e.g. Calibri and Consolas. Variable fonts
+ * (fvar) are left alone. Returns 0 if out holds the DirectWrite values (font units). */
+int fb_line_metrics(const uint8_t *d, size_t size, int ttc, fb_line *out) {
+    size_t dir = 0;
+    if (size < 12) return 1;
+    if (be32(d) == 0x74746366) { /* 'ttcf' */
+        if (ttc < 0 || 12 + (size_t)ttc * 4 + 4 > size || (unsigned)ttc >= be32(d + 8)) return 1;
+        dir = be32(d + 12 + (size_t)ttc * 4);
+    } else if (ttc != 0) {
+        return 1;
+    }
+    const uint8_t *head, *os2, *hhea, *fvar;
+    size_t hl, ol, hhl, fl;
+    if (table(d, size, dir, 0x66766172, &fvar, &fl)) return 1;                      /* fvar */
+    if (!table(d, size, dir, 0x68656164, &head, &hl) || hl < 54 ||                 /* head */
+        !table(d, size, dir, 0x4f532f32, &os2, &ol) || ol < 78 ||                  /* OS/2 */
+        !table(d, size, dir, 0x68686561, &hhea, &hhl) || hhl < 12)                 /* hhea */
+        return 1;
+    if (be16(os2 + 62) & (1 << 7)) return 1; /* USE_TYPO_METRICS: Fontations agrees */
+    int upem = be16(head + 18), wa = be16(os2 + 74), wd = be16(os2 + 76);
+    if (upem < 16 || wa + wd <= 0) return 1;
+    int hh = (int16_t)be16(hhea + 4) - (int16_t)be16(hhea + 6) + (int16_t)be16(hhea + 8);
+    out->upem = upem;
+    out->ascent = wa;
+    out->descent = wd;
+    out->line_gap = hh - wa - wd > 0 ? hh - wa - wd : 0;
+    return 0;
+}
