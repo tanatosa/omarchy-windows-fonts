@@ -22,6 +22,11 @@
  *       desktop text size scales UI fonts only, not the page zoom. Google's build
  *       devirtualizes its two callers into `vptr == &GtkUiPlatformStub::vtable` checks;
  *       those branches are rewritten too (code patches from the .conf file).
+ *   Windows user agent, only when Chrome runs with a --user-agent naming Windows NT (the
+ *       launcher's --windows-user-agent): the client hints platform built in
+ *       embedder_support::GetUserAgentMetadata ("Linux" -> "Windows": Sec-CH-UA-Platform,
+ *       navigator.userAgentData) and blink::NavigatorBase::platform() ("Linux x86_64" ->
+ *       "Win32"), two more code patches.
  *
  * This is the same change as the chromium-dwrite patches, applied to Google's binary.
  * Vtable slots are patched in place (the objects' vtable pointers are untouched, so
@@ -539,6 +544,21 @@ static void clear_ui_theme(void) {
     drop_env(UI_THEME_MARK "=", NULL);
 }
 
+/* Chrome started with a Windows --user-agent (what the launcher makes of
+ * --windows-user-agent)? Every Chrome process, the zygote included, gets the switch. */
+static bool windows_user_agent(void) {
+    FILE *f = fopen("/proc/self/cmdline", "r");
+    if (!f) return false;
+    static char buf[1 << 16];
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    bool on = false;
+    for (size_t i = 0; i < n; i += strlen(buf + i) + 1)
+        if (!strncmp(buf + i, "--user-agent=", 13)) on = strstr(buf + i + 13, "Windows NT") != NULL;
+    return on;
+}
+
 __attribute__((constructor)) static void chrome_dwrite_init(void) {
     const char *e = getenv("CHROME_DWRITE_DEBUG");
     debug = e && *e && *e != '0';
@@ -560,11 +580,12 @@ __attribute__((constructor)) static void chrome_dwrite_init(void) {
     }
 
     uint64_t sc_vt = 0, sc_metrics = 0, sc_image = 0, sc_path = 0, sc_fontmetrics = 0, tf_vt = 0, tf_fr = 0, gtk_vt = 0, gtk_fn = 0;
-    struct { char what[32]; uint64_t va; uint8_t old[8], repl[8]; int n; } code[8];
+    struct { char what[32]; uint64_t va; uint8_t old[32], repl[32]; int n; } code[16];
     int ncode = 0;
-    char line[512], key[64], a[128], b[64], c[64], d[64];
+    bool windows_ua = windows_user_agent();
+    char line[512], key[64], a[128], b[64], c[128], d[128];
     while (fgets(line, sizeof line, f)) {
-        int n = sscanf(line, "%63s %127s %63s %63s %63s", key, a, b, c, d);
+        int n = sscanf(line, "%63s %127s %63s %127s %127s", key, a, b, c, d);
         if (n < 2 || key[0] == '#') continue;
         uint64_t v = strtoull(a, NULL, 16);
         if (!strcmp(key, "build_id") && strcmp(a, buildid)) { /* stale file */
@@ -580,9 +601,9 @@ __attribute__((constructor)) static void chrome_dwrite_init(void) {
         else if (!strcmp(key, "typeface_filterrec")) tf_fr = v;
         else if (!strcmp(key, "gtk_wayland_vtable")) gtk_vt = v;
         else if (!strcmp(key, "gtk_font_scale")) gtk_fn = v;
-        else if (!strcmp(key, "code") && n == 5 && ncode < 8) { /* code <what> <va> <old> <new> */
-            int n1 = unhex(c, code[ncode].old, 8), n2 = unhex(d, code[ncode].repl, 8);
-            if (n1 == n2 && n1 > 0) {
+        else if (!strcmp(key, "code") && n == 5 && ncode < 16) { /* code <what> <va> <old> <new> */
+            int n1 = unhex(c, code[ncode].old, 32), n2 = unhex(d, code[ncode].repl, 32);
+            if (n1 == n2 && n1 > 0 && (strncmp(a, "ua-", 3) || windows_ua)) {
                 snprintf(code[ncode].what, sizeof code[ncode].what, "%.31s", a);
                 code[ncode].va = strtoull(b, NULL, 16);
                 code[ncode].n = n1;
@@ -605,7 +626,8 @@ __attribute__((constructor)) static void chrome_dwrite_init(void) {
             orig_fontmetrics = (fontmetrics_fn)hook_slot(sc_vt, 6, sc_fontmetrics, (void *)hook_fontmetrics,
                                                          "generateFontMetrics");
     }
-    /* code patches (Blink line metrics, devirtualized text-scale checks): all sites of a
+    /* code patches (Blink line metrics, devirtualized text-scale checks, and with a Windows
+     * user agent the ua-* platform strings): all sites of a
      * feature are verified first, then all applied, so a feature is never half-done */
     for (int i = 0; i < ncode; i++) {
         bool all = true;

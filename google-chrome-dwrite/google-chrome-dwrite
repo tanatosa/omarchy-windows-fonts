@@ -20,7 +20,8 @@
 # --windows-user-agent (e.g. in ~/.config/chrome-flags.conf) makes Chrome send the user
 # agent of Chrome on Windows (same version), so sites serve the pages they serve Windows.
 # The launcher turns it into --user-agent=...; the major version is filled in by `patch`,
-# which runs again on every Chrome update.
+# which runs again on every Chrome update. Seeing a Windows --user-agent, libchrome-dwrite.so
+# also makes the client hints platform and navigator.platform say Windows.
 set -euo pipefail
 
 LIBDIR=/usr/lib/google-chrome-dwrite

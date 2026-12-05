@@ -131,8 +131,11 @@ the browser presents itself as Chrome on Windows 11 x64, with its real version:
   (`Sec-CH-UA-Platform: "Windows"`, platform version, architecture) and
   `navigator.platform` (`Win32`).
 - Google Chrome (launcher line added by `google-chrome-dwrite patch`): the user agent
-  string only. The client hints and `navigator.platform` still say Linux, because
-  those are fixed inside Google's binary.
+  string, plus two code patches that `libchrome-dwrite.so` applies only when Chrome runs
+  with a Windows user agent: the client hints platform (`Sec-CH-UA-Platform: "Windows"`,
+  `navigator.userAgentData.platform`) and `navigator.platform` (`Win32`, also in
+  workers). Chrome sends only the low-entropy client hints with a custom user agent, so
+  platform version and architecture are empty rather than Windows values.
 
 Remove the line to go back to the normal Linux user agent.
 

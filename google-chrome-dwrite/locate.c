@@ -22,6 +22,10 @@
  *  GTK   gtk::GtkUiPlatformWayland vtable (its SetGtkWidgetTransientFor logs
  *        "set_transient_for_exported not supported in GTK version "), slot 8 =
  *        IncludeFontScaleInDeviceScale, which must be a bare `return true`.
+ *  UA    embedder_support::GetUserAgentMetadata (calls the function that logs "Ignored
+ *        invalid value for flag --") and blink::NavigatorBase::platform() (a StringImpl
+ *        "Linux x86_64" built from immediates): their Linux platform strings, rewritten
+ *        to Windows ones by the hook only when Chrome runs with a Windows --user-agent.
  */
 #include <elf.h>
 #include <fcntl.h>
@@ -495,6 +499,161 @@ static int find_scale_sites(uint64_t wayland_vt, code_patch *out, int max) {
     return n;
 }
 
+/* ---- Windows user agent: the platform Chrome reports besides the UA string ------
+ * With --user-agent, Chrome still says Linux in the client hints (Sec-CH-UA-Platform,
+ * navigator.userAgentData.platform) and in navigator.platform. Both are built from
+ * immediates in Google's build; these patches make them "Windows" and "Win32", and are
+ * applied by the hook only when the --user-agent value is a Windows one. */
+typedef struct { uint64_t va; int len; uint8_t orig[32], repl[32]; } ua_patch;
+
+/* start of the function holding addr: back to the int3 padding before `push rbp; mov rbp,rsp` */
+static uint64_t fn_start_pad(uint64_t addr) {
+    for (uint64_t va = addr; va + 0x4000 > addr && va > text_va; va--) {
+        const uint8_t *c = at(va - 1, 5);
+        if (c && c[0] == 0xcc && c[1] == 0x55 && c[2] == 0x48 && c[3] == 0x89 && c[4] == 0xe5) return va;
+    }
+    return 0;
+}
+
+/* embedder_support::GetUserAgentMetadata: platform = std::string("Linux"), inlined as
+ *   lea  rX, [rbp+S-0x12] ... movb [rX+0x12], 5          (libc++ short size byte)
+ *   movl [rbp+S], 'Linu' ; movw [rbp+S+4], 'x\0' ; cmpb [r..+0x17], 0
+ * shortly before it calls GetUserAgentFromCommandLine (which logs "Ignored invalid
+ * value for flag --"). Becomes "Windows": size 7, and the two stores one 8-byte store
+ * through rax (dead there: the next instructions reload it). */
+static int find_ua_platform(ua_patch *out) {
+    uint64_t s[4], refs[8], getua = 0;
+    size_t ns = find_string("Ignored invalid value for flag --", s, 4);
+    for (size_t i = 0; i < ns; i++) {
+        size_t nr = lea_refs(s[i], refs, 8);
+        for (size_t k = 0; k < nr; k++) {
+            uint64_t f = fn_start_pad(refs[k]);
+            if (!f || (getua && getua != f)) return -1;
+            getua = f;
+        }
+    }
+    if (!getua) return 0;
+    const uint8_t *t = at(text_va, text_end - text_va);
+    size_t tl = text_end - text_va;
+    int found = 0;
+    static const uint8_t linu[] = {0x4c, 0x69, 0x6e, 0x75};
+    for (const uint8_t *p = t + 6; (p = memmem(p, tl - (size_t)(p - t) - 32, linu, 4)); p++) {
+        const uint8_t *c = p - 6;
+        uint64_t va = text_va + (uint64_t)(c - t);
+        int32_t d1, d2;
+        if (c[0] != 0xc7 || c[1] != 0x85) continue;                       /* movl [rbp+d1], imm32 */
+        memcpy(&d1, c + 2, 4);
+        if (c[10] != 0x66 || c[11] != 0xc7 || c[12] != 0x85 || c[17] != 'x' || c[18] != 0) continue;
+        memcpy(&d2, c + 13, 4);
+        if (d2 != d1 + 4) continue;
+        int cmp = (c[19] == 0x41 && c[20] == 0x80) || c[19] == 0x80;       /* cmpb [r+0x17], 0 */
+        int ci = c[19] == 0x41 ? 21 : 20;
+        if (!cmp || (c[ci] & 0xf8) != 0x78 || c[ci + 1] != 0x17 || c[ci + 2] != 0) continue;
+        /* the call to GetUserAgentFromCommandLine follows */
+        const uint8_t *a = at(va, 0x100);
+        int calls = 0;
+        for (int o = 19; a && o + 5 <= 0x100 && !calls; o++) {
+            int32_t d;
+            memcpy(&d, a + o + 1, 4);
+            if (a[o] == 0xe8 && va + (uint64_t)o + 5 + (int64_t)d == getua) calls = 1;
+        }
+        if (!calls) continue;
+        /* the size byte: lea r, [rbp+d3] ... movb [r+d8], 5 with d3 + d8 == d1 + 23 */
+        const uint8_t *b = at(va - 0x40, 0x40);
+        uint64_t szva = 0;
+        int nsz = 0;
+        for (int o = 0; b && o + 4 <= 0x40; o++) {
+            if (b[o] != 0xc6 || (b[o + 1] & 0xf8) != 0x40 || b[o + 3] != 5) continue;
+            int reg = b[o + 1] & 7;
+            for (int l = 0; l + 7 <= o; l++) {
+                int32_t d3;
+                memcpy(&d3, b + l + 3, 4);
+                if (b[l] == 0x48 && b[l + 1] == 0x8d && b[l + 2] == (0x85 | reg << 3) &&
+                    d3 + (int8_t)b[o + 2] == d1 + 23) {
+                    szva = va - 0x40 + (uint64_t)o + 3;
+                    nsz++;
+                    break;
+                }
+            }
+        }
+        if (nsz != 1) continue;
+        if (found++) continue;
+        out[0] = (ua_patch){.va = szva, .len = 1, .orig = {5}, .repl = {7}};
+        ua_patch *q = &out[1];
+        q->va = va;
+        q->len = 19;
+        memcpy(q->orig, c, 19);
+        static const uint8_t mov[] = {0x48, 0xb8, 'W', 'i', 'n', 'd', 'o', 'w', 's', 0, 0x48, 0x89, 0x85};
+        memcpy(q->repl, mov, sizeof mov); /* movabs rax, "Windows"; mov [rbp+d1], rax; xchg ax,ax */
+        memcpy(q->repl + 13, &d1, 4);
+        q->repl[17] = 0x66;
+        q->repl[18] = 0x90;
+    }
+    return found;
+}
+
+/* navigator.platform: blink::NavigatorBase::platform() and Navigator::platform() (window),
+ * GetReducedNavigatorPlatform inlined, each allocate a StringImpl "Linux x86_64" (24 bytes):
+ *   movabs r, 0x0000000c00000001 (refcount 1, length 12) ; mov [rax], r ; movl [rax+8], 1
+ * then the 12 characters either from immediates
+ *   movabs r, "Linux x8" ; mov [rax+0xc], r ; movl [rax+0x14], "6_64"
+ * or loaded from the .rodata literal
+ *   mov r, [rip+lit] ; mov [rax+0xc], r ; mov r32, [rip+lit+8] ; mov [rax+0x14], r32
+ * Becomes "Win32": length 5 and the first 8 characters "Win32\0\0\0" (the rest is never
+ * read). The hash is not stored (computed on first use), so nothing else depends on the
+ * text. Returns the number of sites (3 patches each in out). */
+static int find_ua_navigator(ua_patch *out, int max) {
+    const uint8_t *t = at(text_va, text_end - text_va);
+    size_t tl = text_end - text_va;
+    int found = 0;
+    static const uint8_t tail[] = {0xc7, 0x40, 0x08, 0x01, 0x00, 0x00, 0x00}; /* movl [rax+8], 1 */
+    static const uint8_t hdr[] = {1, 0, 0, 0, 0x0c, 0, 0, 0};
+    for (const uint8_t *p = t + 0x40; (p = memmem(p, tl - (size_t)(p - t) - 32, tail, 7)); p++) {
+        const uint8_t *h = p - 13; /* movabs r', 0xc00000001 ; mov [rax], r' */
+        uint64_t hva = text_va + (uint64_t)(h - t);
+        if (h[0] != 0x48 || (h[1] & 0xf8) != 0xb8 || memcmp(h + 2, hdr, 8)) continue;
+        if (h[10] != 0x48 || h[11] != 0x89 || h[12] != ((h[1] & 7) << 3)) continue;
+        /* allocated with size 0x18 (mov esi, 0x18 shortly before) */
+        if (!code_has(hva - 0x30, 0x30, "\xbe\x18\x00\x00\x00", 5)) continue;
+        const uint8_t *c = p + 7;
+        uint64_t va = hva + 20;
+        int r = c[1] & 7;
+        ua_patch q = {.va = va, .len = 0};
+        if (c[0] == 0x48 && (c[1] & 0xf8) == 0xb8 && !memcmp(c + 2, "Linux x8", 8) &&
+            c[10] == 0x48 && c[11] == 0x89 && c[12] == (0x48 | r << 3) && c[13] == 0x0c &&
+            c[14] == 0xc7 && c[15] == 0x40 && c[16] == 0x14 && !memcmp(c + 17, "6_64", 4)) {
+            q.len = 21; /* imm64 store + imm32 store -> imm64 store + 7-byte nop */
+        } else if (c[0] == 0x48 && c[1] == 0x8b && (c[2] & 0xc7) == 0x05) {
+            r = (c[2] >> 3) & 7;
+            int32_t d1, d2;
+            memcpy(&d1, c + 3, 4);
+            const uint8_t *lit = at(va + 7 + (uint64_t)(int64_t)d1, 13);
+            if (!lit || memcmp(lit, "Linux x86_64", 13)) continue;
+            if (c[7] != 0x48 || c[8] != 0x89 || c[9] != (0x40 | r << 3) || c[10] != 0x0c) continue;
+            if (c[11] != 0x8b || c[12] != (0x05 | r << 3) || c[17] != 0x89 || c[18] != (0x40 | r << 3) || c[19] != 0x14)
+                continue;
+            memcpy(&d2, c + 13, 4);
+            if (va + 7 + (uint64_t)(int64_t)d1 + 8 != va + 17 + (uint64_t)(int64_t)d2) continue;
+            q.len = 20;
+        } else {
+            continue;
+        }
+        if (found + 1 > max) return -1;
+        memcpy(q.orig, c, (size_t)q.len);
+        /* movabs r, "Win32" ; mov [rax+0xc], r ; nop */
+        q.repl[0] = 0x48;
+        q.repl[1] = (uint8_t)(0xb8 | r);
+        memcpy(q.repl + 2, "Win32\0\0\0", 8);
+        q.repl[10] = 0x48, q.repl[11] = 0x89, q.repl[12] = (uint8_t)(0x48 | r << 3), q.repl[13] = 0x0c;
+        static const uint8_t nop7[] = {0x0f, 0x1f, 0x80, 0, 0, 0, 0}, nop6[] = {0x66, 0x0f, 0x1f, 0x44, 0, 0};
+        memcpy(q.repl + 14, q.len == 21 ? nop7 : nop6, (size_t)q.len - 14);
+        out[2 * found] = (ua_patch){.va = hva + 6, .len = 1, .orig = {0x0c}, .repl = {5}};
+        out[2 * found + 1] = q;
+        found++;
+    }
+    return found;
+}
+
 static void hex(const uint8_t *b, int n) {
     for (int i = 0; i < n; i++) printf("%02x", b[i]);
 }
@@ -579,6 +738,28 @@ int main(int argc, char **argv) {
         warn("desktop text scale: %d devirtualized call sites (expected 2), not patched: "
              "the text size setting keeps changing page zoom", ns);
     }
-    printf("features glyphs fake-bold font-metrics%s%s\n", nb == 1 ? " line-metrics" : "", (ns == 2 || (ns == 0 && gvt)) ? " text-scale" : "");
+    /* Windows user agent (applied only with a Windows --user-agent) */
+    ua_patch up[2], un[8];
+    /* one platform site; two navigator.platform sites (NavigatorBase, window Navigator) */
+    int nup = find_ua_platform(up), nun = find_ua_navigator(un, 4);
+    struct { const char *what; ua_patch *p; int n, found, want; } ua[] = {
+        {"ua-platform", up, 2, nup, 1}, {"ua-navigator", un, 2 * (nun > 0 ? nun : 0), nun, 2}};
+    for (int k = 0; k < 2; k++) {
+        if (ua[k].found != ua[k].want) {
+            warn("%s: %d candidates (expected %d), not patched (with --windows-user-agent, %s still says Linux)",
+                 ua[k].what, ua[k].found, ua[k].want, k ? "navigator.platform" : "the client hints platform");
+            continue;
+        }
+        for (int i = 0; i < ua[k].n; i++) {
+            printf("code %s %#lx ", ua[k].what, ua[k].p[i].va);
+            hex(ua[k].p[i].orig, ua[k].p[i].len);
+            printf(" ");
+            hex(ua[k].p[i].repl, ua[k].p[i].len);
+            printf("\n");
+        }
+    }
+    printf("features glyphs fake-bold font-metrics%s%s%s%s\n", nb == 1 ? " line-metrics" : "",
+           (ns == 2 || (ns == 0 && gvt)) ? " text-scale" : "", nup == 1 ? " ua-platform" : "",
+           nun == 2 ? " ua-navigator" : "");
     return 0;
 }
