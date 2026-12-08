@@ -11,6 +11,12 @@
  * Env: DWFT_DISABLE=1 pass-through; DWFT_GRAY=0 leave gray-mode glyphs to FreeType;
  * DWFT_DEBUG=1 log decisions to stderr. Processes named in DWFT_EXCLUDE (comma
  * list, default "Hyprland,hyprlock,hypridle") are never touched.
+ * Processes named in DWFT_LCD_APPS (comma list, default "nautilus") get ClearType
+ * colours in GTK4: GTK4 hard-codes CAIRO_ANTIALIAS_GRAY and its GPU renderers draw
+ * glyphs as alpha masks, so for those processes the shim sets GSK_RENDERER=cairo
+ * before main (overriding the session's value) and turns GRAY font options into
+ * SUBPIXEL/RGB, the latter only while GSK_RENDERER is cairo. With DWFT_LCD_ROUND
+ * (default 1) those apps also get whole-pixel advances and glyph positions.
  * All FreeType symbols are resolved with dlsym (see real_sym), so processes without
  * FreeType are unaffected by the preload; a symbol that cannot be resolved makes its
  * hook fail with an error instead of crashing. */
@@ -48,10 +54,10 @@ static FT_Error (*r_done_face)(FT_Face);
 static void (*r_cbox)(const FT_Outline *, FT_BBox *);
 
 static int enabled = -1, do_gray = 1, debug;
-static unsigned long n_dw, n_fb_mode, n_fb_state, n_fb_cbox, n_fb_engine, n_loads, n_load_ok;
+static unsigned long n_dw, n_dw_lcd, n_aa_forced, n_fb_mode, n_fb_state, n_fb_cbox, n_fb_engine, n_loads, n_load_ok;
 static void report(void) {
-    fprintf(stderr, "dwft: loads %lu (eligible %lu), dwrite %lu, fallback: mode %lu, state %lu, outline %lu, engine %lu\n",
-            n_loads, n_load_ok, n_dw, n_fb_mode, n_fb_state, n_fb_cbox, n_fb_engine);
+    fprintf(stderr, "dwft: loads %lu (eligible %lu), dwrite %lu (lcd %lu), fallback: mode %lu, state %lu, outline %lu, engine %lu; gray->subpixel %lu\n",
+            n_loads, n_load_ok, n_dw, n_dw_lcd, n_fb_mode, n_fb_state, n_fb_cbox, n_fb_engine, n_aa_forced);
 }
 static __thread int depth;   /* >0 while inside a real FreeType call */
 
@@ -74,12 +80,11 @@ static void *real_sym(const char *n) {
 }
 #define SYM(v, n) do { if (!v) *(void **)&v = real_sym(n); } while (0)
 
-static int excluded(void) {
+/* Is this process named in the comma list ex? */
+static int comm_in(const char *ex) {
     char comm[64] = "";
     FILE *f = fopen("/proc/self/comm", "r");
     if (f) { if (fgets(comm, sizeof comm, f)) comm[strcspn(comm, "\n")] = 0; fclose(f); }
-    const char *ex = getenv("DWFT_EXCLUDE");
-    if (!ex) ex = "Hyprland,hyprlock,hypridle";
     size_t n = strlen(comm);
     for (const char *p = ex; *p; ) {
         const char *e = strchr(p, ',');
@@ -89,6 +94,74 @@ static int excluded(void) {
         p = e + 1;
     }
     return 0;
+}
+
+static int excluded(void) {
+    const char *ex = getenv("DWFT_EXCLUDE");
+    return comm_in(ex ? ex : "Hyprland,hyprlock,hypridle");
+}
+
+/* ---- GTK4 ClearType colours (DWFT_LCD_APPS) ---- */
+static int lcd_app, lcd_round;
+__attribute__((constructor)) static void lcd_app_init(void) {
+    const char *d = getenv("DWFT_DISABLE"), *l = getenv("DWFT_LCD_APPS"), *r = getenv("DWFT_LCD_ROUND");
+    if ((d && *d && *d != '0') || excluded() || !comm_in(l ? l : "nautilus")) return;
+    lcd_app = 1;
+    lcd_round = !(r && *r == '0');
+    /* Before gtk_init. Overrides a session-wide choice (Omarchy sets GSK_RENDERER=gl on
+     * NVIDIA): the GPU renderers keep only the alpha of a glyph, and subpixel glyphs
+     * read as alpha look broken. */
+    setenv("GSK_RENDERER", "cairo", 1);
+}
+
+/* Only where the colour survives: the process asked for it and renders with cairo. */
+static int lcd_active(void) {
+    const char *gsk = getenv("GSK_RENDERER");
+    return lcd_app && gsk && !strcmp(gsk, "cairo");
+}
+
+/* As real_sym: the library may have been dlopen'ed RTLD_LOCAL. */
+static void *lib_sym(const char *lib, const char *n) {
+    void *p = dlsym(RTLD_NEXT, n);
+    if (p) return p;
+    void *h = dlopen(lib, RTLD_LAZY | RTLD_NOLOAD);
+    if (!h) return NULL;
+    p = dlsym(h, n);
+    dlclose(h);
+    return p;
+}
+
+/* cairo and pango types as ints: the shim does not build against them. */
+EXPORT void cairo_font_options_set_antialias(void *o, int aa) {
+    static void (*r_aa)(void *, int), (*r_order)(void *, int);
+    if (!r_aa) *(void **)&r_aa = lib_sym("libcairo.so.2", "cairo_font_options_set_antialias");
+    if (!r_order) *(void **)&r_order = lib_sym("libcairo.so.2", "cairo_font_options_set_subpixel_order");
+    if (!r_aa) return;
+    if (aa == 2 /* CAIRO_ANTIALIAS_GRAY */ && r_order && lcd_active()) {
+        aa = 3;                              /* CAIRO_ANTIALIAS_SUBPIXEL */
+        n_aa_forced++;
+        r_order(o, 1);                       /* CAIRO_SUBPIXEL_ORDER_RGB */
+    }
+    r_aa(o, aa);
+}
+
+/* DWFT_LCD_ROUND (default on): whole-pixel advances and glyph positions, as ClearType
+ * text on Windows (GDI-compatible layout), instead of GTK4's fractional layout, which
+ * cairo's image backend snaps per glyph to quarter pixels and shows as uneven spacing. */
+EXPORT void cairo_font_options_set_hint_metrics(void *o, int hm) {
+    static void (*r_hm)(void *, int);
+    if (!r_hm) *(void **)&r_hm = lib_sym("libcairo.so.2", "cairo_font_options_set_hint_metrics");
+    if (!r_hm) return;
+    if (hm == 1 /* CAIRO_HINT_METRICS_OFF */ && lcd_round && lcd_active()) hm = 2;   /* ON */
+    r_hm(o, hm);
+}
+
+EXPORT void pango_context_set_round_glyph_positions(void *ctx, int round) {
+    static void (*r_round)(void *, int);
+    if (!r_round) *(void **)&r_round = lib_sym("libpango-1.0.so.0", "pango_context_set_round_glyph_positions");
+    if (!r_round) return;
+    if (!round && lcd_round && lcd_active()) round = 1;
+    r_round(ctx, round);
 }
 
 static void init(void) {
@@ -302,8 +375,10 @@ static int dw_render(FT_GlyphSlot s, FT_Render_Mode mode) {
     double fx = c.ox / 64.0, fy = c.oy / 64.0;
     long ix = (long)floor(fx), iy = (long)floor(fy);
     dwg_image im;
+    if (debug > 2) fprintf(stderr, "dwft: render gid %u ppem %.3f off %.4f,%.4f mode %d\n", c.gid, ppem, fx - ix, fy - iy, dm);
     if (dwg_render(c.df, ppem, c.gid, fx - ix, fy - iy, dm, &im)) { n_fb_engine++; return -1; }
     n_dw++;
+    if (dm != DWG_GRAY) n_dw_lcd++;
     int w = im.buf ? im.width : 0, h = im.buf ? im.rows : 0;
     int bw = dm == DWG_GRAY ? w : 3 * w, pitch = (bw + 3) & ~3;
     unsigned char *buf = NULL;

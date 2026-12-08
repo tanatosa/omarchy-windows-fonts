@@ -93,7 +93,9 @@ cmd_status() {
     1) echo "fontconfig: subpixel RGB (ClearType colours in GTK3/Qt apps)" ;;
     *) echo "fontconfig: rgba=${rgba:-unset} (grayscale; set rgba=rgb in fonts.conf for ClearType colours)" ;;
   esac
-  echo "note: GTK4 apps and most terminals draw grayscale text on Wayland; Chromium needs chromium-dwrite"
+  echo "GTK4 ClearType colours: ${DWFT_LCD_APPS-nautilus} (DWFT_LCD_APPS; other GTK4 apps draw grayscale)"
+  echo "GTK4 whole-pixel layout for those apps: $([ "${DWFT_LCD_ROUND:-1}" = 0 ] && echo off || echo on) (DWFT_LCD_ROUND)"
+  echo "note: variable fonts (e.g. Adwaita Sans) fall back to FreeType; Chromium needs chromium-dwrite"
 }
 
 case "${1:-status}" in

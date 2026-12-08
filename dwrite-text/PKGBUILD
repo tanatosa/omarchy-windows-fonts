@@ -3,7 +3,7 @@
 #   sudo pacman -R dwrite-text                   # uninstall (run `dwrite-text off` first)
 pkgname=dwrite-text
 pkgver=0.1.0
-pkgrel=4
+pkgrel=5
 pkgdesc="DirectWrite (Windows ClearType) glyph rendering for FreeType apps via LD_PRELOAD"
 url="https://github.com/tanatosa/omarchy-windows-fonts"
 arch=(x86_64)

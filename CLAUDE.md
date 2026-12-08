@@ -26,7 +26,7 @@ cd chromium-dwrite && makepkg       # full Chromium build: 4-8 h, ~100 GB; Rust 
 The local PKGBUILDs (`dwrite-text`, `google-chrome-dwrite`) have no download sources: `prepare()` copies files from the repo (`$startdir/..`) into `src/`. **When adding a source file, add it to both the Makefile and the `cp` list in the PKGBUILD's `prepare()`**, and bump `pkgrel`. `chromium-dwrite`'s PKGBUILD copies `engine/*.{c,h,inc}` into `third_party/skia/src/ports/dwrite_engine` and applies the `chromium-dwrite-*.patch` files; `ninja -C out/Release skia` runs first to fail fast on Skia patch breakage.
 
 Runtime switches useful when debugging:
-- desktop shim: `dwrite-text run <app>`, `DWFT_DEBUG=1` (decision summary at exit), `DWFT_DISABLE=1`, `DWFT_EXCLUDE`
+- desktop shim: `dwrite-text run <app>`, `DWFT_DEBUG=1` (decision summary at exit), `DWFT_DISABLE=1`, `DWFT_EXCLUDE`, `DWFT_LCD_APPS` (GTK4 apps forced to the cairo renderer with ClearType colours; default `nautilus`), `DWFT_LCD_ROUND=0` (keep GTK4's fractional layout in those apps)
 - Chrome hook: `CHROME_DWRITE=0`, `CHROME_DWRITE_DEBUG=1`, `CHROME_DWRITE_CONF_DIR=<dir>` (alternate `.conf` dir)
 - Chromium build: `CHROMIUM_DWRITE=0`
 - Locator by hand: `google-chrome-dwrite/chrome-dwrite-locate /opt/google/chrome/chrome` prints the `.conf`

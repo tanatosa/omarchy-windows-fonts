@@ -43,6 +43,20 @@ launches inherit.
 - `DWFT_DEBUG=1` prints a decision summary when the process exits.
 - Colour fringes need `rgba=rgb` in fontconfig. GTK4 and most terminals render
   grayscale on Wayland and get the DirectWrite grayscale filter instead.
+- GTK4 apps named in `DWFT_LCD_APPS` (comma list, default `nautilus`) get ClearType
+  colours anyway. GTK4 hard-codes grayscale antialiasing, and its GPU renderers draw
+  glyphs as alpha masks, so for those processes the shim sets `GSK_RENDERER=cairo`
+  (software rendering; this overrides a session value such as Omarchy's NVIDIA
+  `GSK_RENDERER=gl`) and turns cairo's GRAY font option into SUBPIXEL/RGB.
+  `DWFT_LCD_APPS=` turns this off.
+- `DWFT_LCD_ROUND` (default `1`): those apps also lay text out on whole pixels (hinted
+  advances, rounded glyph positions), the way ClearType text is spaced on Windows.
+  `DWFT_LCD_ROUND=0` keeps GTK4's fractional layout, which cairo snaps per glyph to
+  quarter pixels, so the letter spacing looks uneven.
+- Variable fonts fall back to FreeType, and that includes GTK's default UI font,
+  Adwaita Sans. To get the engine in an app, give it a static TrueType font. For
+  Nautilus, add to `~/.config/gtk-4.0/gtk.css`:
+  `window.nautilus-window { font-family: "Segoe UI"; }`
 - If a desktop session breaks, run `rm ~/.config/uwsm/env.d/50-dwrite-text` from a
   TTY and log in again.
 
