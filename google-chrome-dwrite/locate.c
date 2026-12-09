@@ -516,7 +516,8 @@ static uint64_t fn_start_pad(uint64_t addr) {
 }
 
 /* embedder_support::GetUserAgentMetadata: platform = std::string("Linux"), inlined as
- *   lea  rX, [rbp+S-0x12] ... movb [rX+0x12], 5          (libc++ short size byte)
+ *   lea  rX, [rbp+S-0x12] ... movb [rX+0x12], 5          (libc++ short size byte;
+ *                                                         Chrome 159+: movb [rbp+S+0x17], 5)
  *   movl [rbp+S], 'Linu' ; movw [rbp+S+4], 'x\0' ; cmpb [r..+0x17], 0
  * shortly before it calls GetUserAgentFromCommandLine (which logs "Ignored invalid
  * value for flag --"). Becomes "Windows": size 7, and the two stores one 8-byte store
@@ -563,6 +564,16 @@ static int find_ua_platform(ua_patch *out) {
         uint64_t szva = 0;
         int nsz = 0;
         for (int o = 0; b && o + 4 <= 0x40; o++) {
+            /* Chrome 159+: movb [rbp+d1+23], 5 directly */
+            if (o + 7 <= 0x40 && b[o] == 0xc6 && b[o + 1] == 0x85 && b[o + 6] == 5) {
+                int32_t d8;
+                memcpy(&d8, b + o + 2, 4);
+                if (d8 == d1 + 23) {
+                    szva = va - 0x40 + (uint64_t)o + 6;
+                    nsz++;
+                    continue;
+                }
+            }
             if (b[o] != 0xc6 || (b[o + 1] & 0xf8) != 0x40 || b[o + 3] != 5) continue;
             int reg = b[o + 1] & 7;
             for (int l = 0; l + 7 <= o; l++) {

@@ -3,7 +3,7 @@
 #   sudo pacman -R google-chrome-dwrite          # uninstall (unpatches Google Chrome)
 pkgname=google-chrome-dwrite
 pkgver=0.1.0
-pkgrel=5
+pkgrel=6
 pkgdesc="DirectWrite (Windows ClearType) text rendering for Google Chrome, re-applied on every Chrome update"
 url="https://github.com/tanatosa/omarchy-windows-fonts"
 arch=(x86_64)
